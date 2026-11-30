@@ -51,6 +51,7 @@ struct Shadow {
 };
 std::mutex g_lock;
 std::unordered_map<uint32_t, Shadow> g_shadows;  // by the game texture's data address
+std::unordered_map<uint32_t, uint64_t> g_refused;  // labels kept as the game's own (#115), by contents after
 uint32_t g_scratch = 0, g_header = 0, g_rect = 0;  // our texture's pixels and header, the scaled rect
 
 uint64_t Hash(const uint8_t* p, size_t n) {
@@ -102,6 +103,17 @@ bool Builtin(const gpu::pack::Contents& c, gpu::pack::Image& out) {
     return true;
 }
 
+// the lowest and rightmost rows/columns with ink (alpha), -1 when none
+void InkExtent(const uint8_t* px, uint32_t pitch, uint32_t w, uint32_t h, int& bottom, int& right) {
+    bottom = right = -1;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+            if (px[size_t(y) * pitch + x * 4 + 3] > 24) {
+                bottom = int(y);
+                if (int(x) > right) right = int(x);
+            }
+}
+
 void Call(X86Context& ctx, uint8_t* base, void (*fn)(X86Context&, uint8_t*)) {
     X86_PUSH32(0u);  // a return address for the callee's ret
     fn(ctx, base);
@@ -142,6 +154,18 @@ X86_FUNC(sub_000D0740) {
     uint64_t before = ok ? Contents(t) : 0;
     __imp__sub_000D0740(ctx, base);  // the game's own run
     if (!ok) return;
+    {
+        // a run added to a label already kept as the game's own stays the game's own
+        std::lock_guard l(g_lock);
+        auto r = g_refused.find(t.data);
+        if (r != g_refused.end()) {
+            if (r->second == before) {
+                r->second = Contents(t);
+                return;
+            }
+            g_refused.erase(r);
+        }
+    }
     const X86Context out = ctx;
 
     // the largest scale up to kScale whose picture fits our texture
@@ -202,6 +226,29 @@ X86_FUNC(sub_000D0740) {
     Call(ctx, base, sub_00029D70);
     for (int i = 0; i < 7; i++) ::kernel::W32(esp0 + 4 + 4 * i, arg[i]);
     ctx = out;
+    // GitHub #115: the font drawn larger is not exactly k times as wide, so a long subtitle could wrap onto one more
+    // line than the game's, and that line fell off the bottom of the picture (cut off). When the larger picture's text
+    // doesn't end where the game's does, k times over, this label keeps the game's own picture.
+    {
+        int gb, gr, ob, orr;
+        InkExtent(static_cast<const uint8_t*>(::kernel::HostPtr(t.data)), t.pitch, t.w, t.h, gb, gr);
+        InkExtent(scratch, kpitch, kw, kh, ob, orr);
+        int slack = int(3 * k);
+        bool edge = ob >= int(kh) - 1 || orr >= int(kw) - 1;
+        // the bottom decides (an extra wrapped line ends lower); the width only by a lot: the larger font is a few per
+        // cent narrower or wider on a long line, which fits (review, 28 Nov)
+        int want_r = gr * int(k) + int(k) - 1;
+        bool apart = gb >= 0 && (ob < 0 || std::abs(ob - (gb * int(k) + int(k) - 1)) > slack + int(k) * 2 ||
+                                 std::abs(orr - want_r) > slack + int(k) * 6 + want_r / 12);
+        if ((edge && !(gb >= int(t.h) - 1 || gr >= int(t.w) - 1)) || apart) {
+            std::lock_guard l(g_lock);
+            g_shadows.erase(t.data);
+            if (g_refused.size() > 4096) g_refused.clear();
+            g_refused[t.data] = Contents(t);
+            LOG_FIRST(4, "fotr: sharper text: a %ux%u label didn't fit drawn larger; the game's own is used", t.w, t.h);
+            return;
+        }
+    }
     {
         std::lock_guard l(g_lock);
         Shadow& s = g_shadows[t.data];

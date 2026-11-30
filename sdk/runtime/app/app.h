@@ -301,9 +301,14 @@ struct GameInfo {
     // so forward looks up, as players expect from a mouse; and the game's own camera invert settings, which reverse
     // the controller's stick, reverse the mouse's camera too (null: none)
     bool mouse_camera_flip_y = false;
+    // the same left and right: the game's right stick right swings the camera the other way (The Fellowship, #115)
+    bool mouse_camera_flip_x = false;
     // [input] invert_camera_y / invert_camera_x offered: the right stick reversed for the camera (before the keyboard
     // and mouse are merged in, so the controller's), and the mouse camera reversed with it
     bool camera_invert = false;
+    // how far the walk key holds the left stick over (0: half). The Fellowship only counts the stick as pushed past about
+    // two thirds (its Control\default.map: threshold 0.5 past a dead zone of 0.32), so half stood still (#115)
+    float walk_tilt = 0.0f;
     bool menu_start_with_a = false;
     // with menu_start_with_a: when it says so only (a title screen), A's keys press Start too; elsewhere in the menus
     // they press A alone (The Two Towers' Yes/No pop-ups took the Start as their answer, #17)

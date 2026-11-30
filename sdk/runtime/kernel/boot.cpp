@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
@@ -125,10 +126,17 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
     }
     LOGI("boot: kernel imports resolved, %u missing", missing);
 
-    MountDefaults(game_dir, data_dir);
+    MountDefaults(game_dir, data_dir, img.title_id);
 
     // a quick reboot into this title left its launch data page behind
-    g_launch_file = data_dir + "/launch.bin";
+    // in this title's own cache folder: the saves folder is shared by the four games (#117)
+    {
+        char tid[16];
+        snprintf(tid, sizeof tid, "%08x", img.title_id);
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(data_dir) / "cache" / tid, ec);
+        g_launch_file = (std::filesystem::path(data_dir) / "cache" / tid / "launch.bin").string();
+    }
     std::ifstream lf(g_launch_file, std::ios::binary);
     if (lf) {
         uint32_t page = mem::AllocContiguous(0x1000, 0, 0xFFFFFFFF, 0x1000);

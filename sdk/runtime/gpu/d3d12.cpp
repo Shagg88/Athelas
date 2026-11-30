@@ -317,6 +317,7 @@ struct Tex {
     DXGI_FORMAT repl_fmt = DXGI_FORMAT_UNKNOWN;
     uint32_t repl_levels = 0;
     uint64_t pack_hash = 0;  // the contents' hash a texture pack names it by, 0 if it cannot be in one
+    uint32_t uploads = 0;    // times its contents were uploaded: a movie's frame changes every frame and isn't dumped (#120)
     // a game's own picture for this linear texture (g_builtin_contents), with the contents' hash it was made for:
     // drawn again while the game uploads the same contents (ROTK's menu pictures, every frame)
     ComPtr<ID3D12Resource> own;
@@ -2864,7 +2865,7 @@ void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo
         for (uint32_t l = 0; l < tx.levels; l++) {
             uint32_t pitch;
             DecodeLevel(d, l, f, p, colours, px, pitch);
-            if (packable && !d.linear && app::Get().texture_dump && f == 0 && l == 0) {
+            if (packable && !d.linear && app::Get().texture_dump && tx.uploads < 3 && f == 0 && l == 0) {
                 // the level as decoded, before an extension changes it, rows tightly packed
                 uint32_t lw = std::max(d.width >> l, 1u), lh = std::max(d.height >> l, 1u);
                 uint32_t rb = pack::RowBytes(pf, lw), rows = pack::Rows(pf, lh);
@@ -2880,6 +2881,7 @@ void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo
     if (tx.repl) CurrentFrame().garbage.push_back(std::move(tx.repl));  // may still be drawn by a frame in flight
     tx.repl = nullptr;
     tx.pack_hash = 0;
+    if (tx.uploads < 0xFFFF) tx.uploads++;
     if (packable) TexturePack(tx, d, p, colours, levels);
 }
 
@@ -3437,7 +3439,15 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
     FillSpriteConstants(s, c);
-    c.widen[0] = sh.prog ? g_program_widen.load() : 0.0f;
+    // only into the screen (a 4:3 target at least 640 across): a texture the game draws into (the minimap, GitHub #119;
+    // shadow maps) has its own shape and was narrowed with nothing widening it back
+    {
+        // a draw with no colour target (a depth-only pass, shadow maps) is never the screen; SurfaceSize would call it
+        // 640x480 (review, 28 Nov)
+        TextureDesc sd;
+        bool screen = s.rt.header && DescribeSurface(s.rt, sd) && sd.width >= 640 && sd.width * 3 == sd.height * 4;
+        c.widen[0] = sh.prog && screen ? g_program_widen.load() : 0.0f;
+    }
     // a program's 2D draw moved with the fixed function 2D (the fixed pipeline takes the move in its wvp)
     bool placed = sh.prog && (place_a_ != 1.0f || place_b_ != 0.0f);
     c.widen[1] = placed ? place_a_ : 0.0f;

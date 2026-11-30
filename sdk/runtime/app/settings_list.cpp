@@ -260,7 +260,7 @@ std::vector<cfg::Desc> SettingsList() {
                  &s.mouse_aim});
     l.push_back({"keyboard", "mouse_sensitivity", Type::Int, "Mouse sensitivity",
                  "How far a mouse movement turns the aim (and the camera), in % (100 is the default).", nullptr, &s.mouse_sensitivity,
-                 nullptr, 10, 400});
+                 nullptr, 10, 1000});
     if (kGame.mouse_camera)
         l.push_back({"keyboard", "mouse_camera", Type::Bool, "Mouse camera",
                      "Moving the mouse turns the camera, as the right stick does on a controller (except while aiming).",

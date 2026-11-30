@@ -404,6 +404,8 @@ std::string DotInput(uint32_t map, uint32_t src) {
 }
 
 // texture shader stage i, per its mode
+std::string CkFetch(const PixelKey& k, int i, const std::string& uv);
+
 std::string TexFetch(const PixelKey& k, int i) {
     uint32_t mode = (k.tex_modes >> (i * 5)) & 0x1F;
     const TexInfo& t = k.tex[i];
@@ -418,6 +420,7 @@ std::string TexFetch(const PixelKey& k, int i) {
         return F("float dp%d%s = dot(tc%d.xyz, %s);\n", n, coord == n ? "" : "n", coord, DotInput(map, src).c_str());
     };
     auto tex2d = [&](const std::string& uv) {
+        if (std::string ck = CkFetch(k, i, uv); !ck.empty()) return ck;
         if (t.flags & kTexWide) return F("spreadtap(tex%d, smp%d, %s, spread[%d], %s)", i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
         if (t.flags & kTexSmooth)
             return F("%s(tex%d, smp%d, %s, spread[%d])", (t.flags & kTexCrisp) ? "crisptap" : "smoothtap", i, i, uv.c_str(), i);
@@ -486,7 +489,47 @@ const char* kPsSbyte = R"(
 // unorm to byte b, less lo under 128 or hi from 128, over d
 float3 sbyte(float3 u, float lo, float hi, float d) { float3 b = u * 255; return (b - (b >= 128 ? hi : lo)) / d; }
 )";
-const char* kPsTail = R"(float4 sharptap(Texture2D t, SamplerState s, float2 uv, float4 w) {
+// a colour-keyed stage's fetch (cktex), or "" when the stage has no key: the same for pixel programs and the
+// fixed-function stages (review, 28 Nov: the fixed-function ones sampled past the key)
+std::string CkFetch(const PixelKey& k, int i, const std::string& uv) {
+    uint32_t ck = (k.colorkey >> (i * 2)) & 3;
+    if (!ck) return std::string();
+    uint32_t c = k.key_color[i], mode = (k.colorkey_mode >> (i * 4)) & 0xF;
+    return F("cktex(tex%d, %s, float3(%.6f, %.6f, %.6f), %u, %u)", i, uv.c_str(), ((c >> 16) & 0xFF) / 255.0,
+             ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0, ck, mode);
+}
+
+const char* kPsTail = R"(// the console's colour key (#100): the four texels around uv keyed out before they are filtered, as the hardware does
+// (keyed after filtering, the key colour bled into the edges: pink specks around The Third Age's button pictures).
+// A keyed texel counts as clear and black, so its colour never shows; op 3 (kill) drops the pixel when keyed texels
+// make up most of it.
+// mode: 1 point sampling (the nearest texel), 2 and 4 clamped edges in u and v (else they wrap)
+float4 cktex(Texture2D t, float2 uv, float3 key, uint op, uint mode) {
+    uint w, h;
+    t.GetDimensions(w, h);
+    int2 size = int2(max(w, 1u), max(h, 1u));
+    float2 p = uv * float2(size) - 0.5;
+    float2 f = (mode & 1) ? float2(0, 0) : frac(p);
+    int2 b = (mode & 1) ? int2(floor(uv * float2(size))) : int2(floor(p));
+    float4 acc = 0;
+    float keyed = 0;
+    [unroll] for (int j = 0; j < 4; j++) {
+        int2 o = b + int2(j & 1, j >> 1);
+        int2 wrapped = ((o % size) + size) % size;
+        int2 clamped = clamp(o, int2(0, 0), size - 1);
+        o = int2((mode & 2) ? clamped.x : wrapped.x, (mode & 4) ? clamped.y : wrapped.y);
+        float4 v = t.Load(int3(o, 0));
+        float wt = ((j & 1) ? f.x : 1 - f.x) * ((j >> 1) ? f.y : 1 - f.y);
+        if (all(abs(v.rgb - key) < 0.04)) {
+            keyed += wt;
+            v = 0;
+        }
+        acc += v * wt;
+    }
+    if (op == 3 && keyed > 0.5) discard;
+    return acc;
+}
+float4 sharptap(Texture2D t, SamplerState s, float2 uv, float4 w) {
     float4 c = t.Sample(s, uv);
     float3 n = t.Sample(s, uv + float2(w.x, 0)).rgb + t.Sample(s, uv - float2(w.x, 0)).rgb +
                t.Sample(s, uv + float2(0, w.y)).rgb + t.Sample(s, uv - float2(0, w.y)).rgb;
@@ -682,6 +725,18 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     for (int i = 0; i < 4; i++) {
         k.tex[i] = tex[i];
         if (s.tss[size_t(i)][kTssAlphaKill] == 4) k.alphakill |= 1u << i;  // D3DTALPHAKILL_ENABLE
+        uint32_t ck = s.tss[size_t(i)][kTssColorKeyOp] & 3;
+        if (ck && tex[i].kind == kTex2D) {
+            k.colorkey |= ck << (i * 2);
+            k.key_color[i] = s.tss[size_t(i)][kTssColorKeyColor] & 0xFFFFFFu;
+            // how the stage samples: point (D3DTEXF_POINT) and clamped edges (anything but wrap), so cktex reads the
+            // texels the sampler would
+            uint32_t mode = s.tss[size_t(i)][kTssMagFilter] < 2 ? 1u : 0u;  // D3DTEXF_LINEAR is 2
+            // clamp, border and clamp-to-edge (3, 4, 5) clamp; wrap (1), mirror (2, near enough) and unset (0) wrap
+            if (s.tss[size_t(i)][kTssAddressU] >= 3) mode |= 2;
+            if (s.tss[size_t(i)][kTssAddressV] >= 3) mode |= 4;
+            k.colorkey_mode |= mode << (i * 4);
+        }
     }
     k.flat = s.simple[kMShadeMode >> 2] == 0x1D00;  // D3DSHADE_FLAT
     k.two_sided = s.rs[kRsTwoSidedLighting] != 0;
@@ -973,6 +1028,8 @@ std::string PixelHlsl(const PixelKey& k) {
             if (t.shadow)
                 body += F("float4 t%d = shadow(tex%d, smp%d, (tc%d.xy / tc%d.w)%s, tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i,
                           i, i, i, norm.c_str(), i, i, t.shadow, i);
+            else if (std::string ck = t.kind == kTex2D ? CkFetch(k, i, uv) : std::string(); !ck.empty())
+                body += F("float4 t%d = %s;\n", i, ck.c_str());
             else if (t.kind == kTex2D && (t.flags & kTexWide))
                 body += F("float4 t%d = spreadtap(tex%d, smp%d, %s, spread[%d], %s);\n", i, i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
             else if (t.kind == kTex2D && (t.flags & kTexSmooth))

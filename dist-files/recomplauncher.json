@@ -1,0 +1,55 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "Shagg88/Athelas",
+  "name": "Athelas",
+  "inputs": [
+    {
+      "id": "tt",
+      "label": "Your copy of The Two Towers for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
+    },
+    {
+      "id": "rotkxbox",
+      "label": "Your copy of The Return of the King for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
+    },
+    {
+      "id": "fotr",
+      "label": "Your copy of The Fellowship of the Ring for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
+    },
+    {
+      "id": "ta",
+      "label": "Your copy of The Third Age for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
+    }
+  ],
+  "start": { "program": ["Athelas.exe"], "args": [] },
+  "games": [
+    { "id": "tt", "name": "The Two Towers", "args": ["--play", "tt", "--game={input:tt}"], "inputs": ["tt"],
+      "saves": ["{install}/Xbox saves/E/UDATA/45410010"] },
+    { "id": "rotkxbox", "name": "The Return of the King (Xbox)", "args": ["--play", "rotk-xbox", "--game={input:rotkxbox}"], "inputs": ["rotkxbox"],
+      "saves": ["{install}/Xbox saves/E/UDATA/4541003e"] },
+    { "id": "fotr", "name": "The Fellowship of the Ring", "args": ["--play", "fotr", "--game={input:fotr}"], "inputs": ["fotr"],
+      "saves": ["{install}/Xbox saves/E/UDATA/56550004"] },
+    { "id": "ta", "name": "The Third Age", "args": ["--play", "ta", "--game={input:ta}"], "inputs": ["ta"],
+      "saves": ["{install}/Xbox saves/E/UDATA/4541005f"] }
+  ],
+  "saves": ["{install}/Xbox saves/E"],
+  "system": { "windows": { "version": "10", "graphics": { "d3d12": "12_0" } } },
+  "looks": {
+    "allowed": false,
+    "reason": "Athelas has its own colour looks and sharpening in each game's settings, and ReShade would load into Athelas' launcher rather than the games."
+  },
+  "folders": { "logs": [{ "path": "{install}/Logs" }] },
+  "exit_codes": { "0": "ok" }
+}

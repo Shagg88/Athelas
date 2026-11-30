@@ -7,7 +7,7 @@
 
 namespace keys {
 
-// the things a key can do: move the left stick (and walk, half way), or press a button of the console controller
+// the things a key can do: move the left stick (and walk, part way: half, or the game's walk_tilt), or press a button of the console controller
 enum Action : uint32_t {
     kMoveUp, kMoveDown, kMoveLeft, kMoveRight, kWalk,
     kA, kB, kX, kY, kBlack, kWhite, kLeftTrigger, kRightTrigger,
@@ -61,6 +61,8 @@ constexpr Key kKeys[] = {
     {"Minus", 0xBD}, {"Equals", 0xBB}, {"Comma", 0xBC}, {"Period", 0xBE}, {"Slash", 0xBF}, {"Semicolon", 0xBA},
     {"Apostrophe", 0xDE}, {"Grave", 0xC0},
     {"Mouse1", 0x01}, {"Mouse2", 0x02}, {"Mouse3", 0x04}, {"Mouse4", 0x05}, {"Mouse5", 0x06},
+    // the wheel's notches (#115), as taps; 0x0E and 0x0F are no Windows key
+    {"WheelUp", 0x0E}, {"WheelDown", 0x0F},
 };
 
 // a short name for a key in the game's button prompts and the overlay ("LMB", "Ctrl")
@@ -69,7 +71,7 @@ inline const char* ShortName(const char* name) {
         const char *from, *to;
     };
     static const S k[] = {{"Mouse1", "LMB"},     {"Mouse2", "RMB"},     {"Mouse3", "MMB"},    {"Mouse4", "M4"},
-                          {"Mouse5", "M5"},      {"LCtrl", "Ctrl"},     {"RCtrl", "Ctrl"},    {"LShift", "Shift"},
+                          {"Mouse5", "M5"},      {"WheelUp", "Wheel up"}, {"WheelDown", "Wheel down"},      {"LCtrl", "Ctrl"},     {"RCtrl", "Ctrl"},    {"LShift", "Shift"},
                           {"RShift", "Shift"},   {"LAlt", "Alt"},       {"RAlt", "Alt"},      {"Backspace", "Bksp"},
                           {"CapsLock", "Caps"},  {"Grave", "`"},        {"Minus", "-"},       {"Equals", "="},
                           {"Comma", ","},        {"Period", "."},       {"Slash", "/"},       {"Semicolon", ";"},

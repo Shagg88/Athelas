@@ -45,7 +45,7 @@ KEYS = [('0', 'keyboard_0'), ('1', 'keyboard_1'), ('2', 'keyboard_2'), ('3', 'ke
         ('T', 'keyboard_t'), ('Tab', 'keyboard_tab'), ('U', 'keyboard_u'), ('Up', 'keyboard_arrow_up'),
         ('V', 'keyboard_v'), ('W', 'keyboard_w'), ('X', 'keyboard_x'), ('Y', 'keyboard_y'), ('Z', 'keyboard_z')]
 MOUSE = [('mouse_left', 'Mouse1'), ('mouse_right', 'Mouse2'), ('mouse_scroll', 'Mouse3'), ('mouse_side', 'Mouse4'),
-         ('mouse_side', 'Mouse5')]
+         ('mouse_side', 'Mouse5'), ('mouse_scroll_up', 'WheelUp'), ('mouse_scroll_down', 'WheelDown')]
 
 
 def picture(path):

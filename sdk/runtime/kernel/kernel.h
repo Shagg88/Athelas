@@ -229,7 +229,7 @@ void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3
 std::vector<ThreadRef> Threads();
 
 // files
-void MountDefaults(const std::string& game_dir, const std::string& data_dir);
+void MountDefaults(const std::string& game_dir, const std::string& data_dir, uint32_t title_id);
 // at exit: the hard disk's folders the title left empty are removed (the partitions the console has but the game
 // never wrote to), so the saves folder holds only what was saved. They are made again at the next start.
 void TidyHardDisk();

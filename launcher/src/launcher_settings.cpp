@@ -34,7 +34,10 @@ static void window_section(App &a)
     if (ImGui::Checkbox("Borderless window", &bl)) set_borderless(a, bl);
     tip("Athelas draws its own minimise, maximise and close buttons in the top-right corner; drag the strip beside them to move it.");
     bool on = updates_on();
-    if (ImGui::Checkbox("Check for a newer Athelas at start", &on)) {
+    if (recomplauncher_runs()) ImGui::BeginDisabled();   // RecompLauncher keeps Athelas up to date
+    bool changed = ImGui::Checkbox("Check for a newer Athelas at start", &on);
+    if (recomplauncher_runs()) ImGui::EndDisabled();
+    if (changed) {
         WritePrivateProfileStringA("Updates", "Check", on ? "1" : "0", ports_ini().c_str());
         if (on) update_check_start(LAUNCHER_VERSION);
     }

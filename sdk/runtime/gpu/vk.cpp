@@ -441,6 +441,7 @@ private:
         VkImageView repl = VK_NULL_HANDLE;
         uint32_t repl_w = 0, repl_h = 0, repl_levels = 1;
         uint64_t pack_hash = 0;  // the contents' hash a texture pack names it by, 0 if it cannot be in one
+        uint32_t uploads = 0;    // times its contents were uploaded: a movie's frame changes every frame and isn't dumped (#120)
         // a game's own picture for this linear texture (g_builtin_contents), with the contents' hash it was made for:
         // drawn again while the game uploads the same contents (ROTK's menu pictures, every frame)
         Image own;
@@ -3190,7 +3191,7 @@ bool VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
         for (uint32_t l = 0; l < tx.levels; l++) {
             uint32_t pitch = 0;
             DecodeLevel(d, l, f, p, colours, px, pitch);
-            if (packable && !d.linear && app::Get().texture_dump && f == 0 && l == 0) {
+            if (packable && !d.linear && app::Get().texture_dump && tx.uploads < 3 && f == 0 && l == 0) {
                 // the level as decoded, rows tightly packed
                 uint32_t rb = pack::RowBytes(pf, d.width), prow = pack::Rows(pf, d.height);
                 std::vector<uint8_t>& out = levels.emplace_back(size_t(rb) * prow, 0);
@@ -3233,6 +3234,7 @@ bool VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
     // the old replacement's view belongs to pack_cache_ or tx.own, which outlive the frames in flight
     tx.repl = VK_NULL_HANDLE;
     tx.pack_hash = 0;
+    if (tx.uploads < 0xFFFF) tx.uploads++;
     if (packable) TexturePack(tx, p, colours, levels);
     return true;
 }
@@ -3976,7 +3978,15 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
     FillSpriteConstants(s, c);
-    c.widen[0] = sh.prog ? g_program_widen.load() : 0.0f;
+    // only into the screen (a 4:3 target at least 640 across): a texture the game draws into (the minimap, GitHub #119;
+    // shadow maps) has its own shape and was narrowed with nothing widening it back
+    {
+        // a draw with no colour target (a depth-only pass, shadow maps) is never the screen; SurfaceSize would call it
+        // 640x480 (review, 28 Nov)
+        TextureDesc sd;
+        bool screen = s.rt.header && DescribeSurface(s.rt, sd) && sd.width >= 640 && sd.width * 3 == sd.height * 4;
+        c.widen[0] = sh.prog && screen ? g_program_widen.load() : 0.0f;
+    }
     // a program's 2D draw moved with the fixed function 2D (the fixed pipeline takes the move in its wvp)
     bool placed = sh.prog && (pa != 1.0f || pb != 0.0f);
     c.widen[1] = placed ? pa : 0.0f;

@@ -40,6 +40,9 @@ struct PixelKey {
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
     uint32_t alphatest = 0;  // alpha test on: only then may the shader discard (a discard turns off early depth tests)
+    // the console's colour key (D3DTSS_COLORKEYOP, 2 bits a stage: 1 alpha, 2 rgba, 3 kill) and the colour each stage
+    // keys out (D3DTSS_COLORKEYCOLOR, RGB): The Third Age keys magenta out of its button pictures (GitHub #100)
+    uint32_t colorkey = 0, key_color[4] = {}, colorkey_mode = 0;  // mode: 4 bits a stage, see cktex
     bool operator==(const PixelKey& o) const;
 };
 

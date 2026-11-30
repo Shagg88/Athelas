@@ -211,15 +211,21 @@ std::string ReadCString(uint32_t va, size_t max) {
     return s;
 }
 
-void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
+void MountDefaults(const std::string& game_dir, const std::string& data_dir, uint32_t title_id) {
     std::lock_guard<std::mutex> lock(g_links_lock);
     fs::path d = data_dir;
     g_devices[kCdRom] = game_dir;
     g_devices["\\DEVICE\\HARDDISK0\\PARTITION1"] = d / "E";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION2"] = d / "C";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION3"] = d / "X";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION4"] = d / "Y";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION5"] = d / "Z";
+    // the system and cache partitions per title (cache\<title ID>): the saves folder is shared by the four Xbox games
+    // (Athelas 1.9.5, #117) and on the console a cache partition holds one title's files at a time, so two games must
+    // never see each other's Z: (review, 28 Nov). E: (UDATA, TDATA) is shared as on the console.
+    char tid[16];
+    snprintf(tid, sizeof tid, "%08x", title_id);
+    fs::path c = d / "cache" / tid;
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION2"] = c / "C";
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION3"] = c / "X";
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION4"] = c / "Y";
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION5"] = c / "Z";
     for (auto& [k, v] : g_devices) {
         std::error_code ec;
         fs::create_directories(v, ec);

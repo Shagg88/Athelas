@@ -293,9 +293,22 @@ std::filesystem::path SavesDir() {
     if (auto p = netplay::SessionSaves(); !p.empty()) return p;  // online co-op, player 2: player 1's saves
     // started on its own: the saves Athelas keeps beside the exe (saves) when it has played the game, else hdd
     std::error_code ec;
-    std::filesystem::path base = !Args().saves.empty()                              ? Args().saves
-                                 : std::filesystem::is_directory(ExeDir() / "saves", ec) ? ExeDir() / "saves"
-                                                                                      : ExeDir() / "hdd";
+    // Athelas 1.9.5 on: the four Xbox games' shared "Xbox saves" beside Athelas (the port's folder's parent, #117).
+    // Used only when it holds this game's saves or the game's own folder holds none: a game that was only ever started
+    // on its own keeps finding its saves in hdd\ (or saves\) until the launcher moves them (review, 28 Nov)
+    std::filesystem::path shared = ExeDir().parent_path() / "Xbox saves";
+    std::filesystem::path own = std::filesystem::is_directory(ExeDir() / "saves", ec) ? ExeDir() / "saves" : ExeDir() / "hdd";
+    auto has_saves = [&](const std::filesystem::path& root) {
+        char tid[16];
+        snprintf(tid, sizeof tid, "%08x", kGame.title_id);
+        std::error_code e2;
+        for (auto it = std::filesystem::recursive_directory_iterator(root / "E" / "UDATA" / tid, e2);
+             !e2 && it != std::filesystem::recursive_directory_iterator(); it.increment(e2))
+            if (it->is_regular_file(e2)) return true;
+        return false;
+    };
+    bool use_shared = std::filesystem::is_directory(shared, ec) && (has_saves(shared) || !has_saves(own));
+    std::filesystem::path base = !Args().saves.empty() ? Args().saves : use_shared ? shared : own;
     // a second copy for system link tests keeps a disk of its own
     if (Instance() > 1) base += std::to_wstring(Instance());
     return base;
@@ -487,6 +500,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (app::Args().describe) {
         Print(cfg::Describe(app::SettingsList(), app::kGame.presets));
         return app::kExitOk;
+    }
+    // Started by RecompLauncher (RECOMPLAUNCHER=1) without Athelas' launcher: handed to Athelas, which starts the game
+    // the way its own Play does (the saves move, the settings, the checks). RecompLauncher is set up to start Athelas
+    // (recomplauncher.json, #124); this covers a player picking the game's program there by hand. Started any other
+    // way (by Athelas, a shortcut, on its own), nothing changes.
+    // Only a bare start (the program and nothing else, as RecompLauncher runs a program picked by hand): anything
+    // Athelas or a tool starts it with (--import-ini, --relaunched, co-op) carries arguments (review, 29 Nov).
+    int argn = 0;
+    if (LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &argn)) LocalFree(av);
+    if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && !std::strcmp(rl, "1") && !app::Args().launcher && argn <= 1) {
+        const wchar_t* key = app::kGame.title_id == 0x45410010u   ? L"tt"
+                             : app::kGame.title_id == 0x4541003Eu ? L"rotk-xbox"
+                             : app::kGame.title_id == 0x56550004u ? L"fotr"
+                             : app::kGame.title_id == 0x4541005Fu ? L"ta"
+                                                                   : nullptr;
+        std::filesystem::path athelas = app::ExeDir().parent_path() / "Athelas.exe";
+        std::error_code ec;
+        if (key && std::filesystem::exists(athelas, ec)) {
+            std::wstring cmd = L"\"" + athelas.wstring() + L"\" --play " + key;
+            STARTUPINFOW si{sizeof si};
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(athelas.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                               athelas.parent_path().c_str(), &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return app::kExitOk;
+            }
+        }
     }
     SetUnhandledExceptionFilter(app::WriteCrashDump);
     std::signal(SIGABRT, [](int) { app::WriteCrashDump(nullptr); });

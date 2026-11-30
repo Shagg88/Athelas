@@ -916,10 +916,17 @@ bool HostSendFiles() {
     files.push_back({"settings.toml", cfg::Text(app::SettingsList(), ReadAll(app::SettingsFile()))});
     std::error_code ec;
     std::filesystem::path saves = app::SavesDir();
-    for (auto it = std::filesystem::recursive_directory_iterator(saves, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
-        if (it->is_regular_file(ec))
-            files.push_back({std::string("saves/") + reinterpret_cast<const char*>(std::filesystem::relative(it->path(), saves, ec).generic_u8string().c_str()),
-                             ReadAll(it->path())});
+    // only this game's part of the saves folder (its saves, its title data, its caches): the folder is shared by the
+    // four Xbox games since 1.9.5 (#117), and the others' saves are neither player 2's business nor within the limits
+    char tid[16];
+    snprintf(tid, sizeof tid, "%08x", app::kGame.title_id);
+    for (std::filesystem::path part : {saves / "E" / "UDATA" / tid, saves / "E" / "TDATA" / tid, saves / "cache" / tid}) {
+        std::error_code e2;
+        for (auto it = std::filesystem::recursive_directory_iterator(part, e2); !e2 && it != std::filesystem::recursive_directory_iterator(); it.increment(e2))
+            if (it->is_regular_file(e2))
+                files.push_back({std::string("saves/") + reinterpret_cast<const char*>(std::filesystem::relative(it->path(), saves, ec).generic_u8string().c_str()),
+                                 ReadAll(it->path())});
+    }
     size_t bytes = 0;
     for (auto& f : files) bytes += f.second.size();
     // what player 2 accepts (Receive): checked here first, so a save it would refuse says why instead of waiting

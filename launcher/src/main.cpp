@@ -480,6 +480,21 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmdLine, int)
 
     // "--play <fotr|tt|rotk-xbox|rotk-pc|ta>" (a game's desktop shortcut): start that game as its Play button would
     std::string playArg = quoted_arg("--play ");
+    // "--game=<path>" with --play (RecompLauncher's Easy Setup, recomplauncher.json): the player's copy of that game,
+    // added to the library as a drop on the window would add it, before it starts. Read from the wide command line
+    // as one argument, so a path with spaces or other letters arrives whole.
+    std::string gameArg;
+    {
+        int n = 0;
+        if (LPWSTR *av = CommandLineToArgvW(GetCommandLineW(), &n)) {
+            for (int i = 1; i < n; i++)
+                if (!wcsncmp(av[i], L"--game=", 7) && av[i][7]) {
+                    int len = WideCharToMultiByte(CP_UTF8, 0, av[i] + 7, -1, NULL, 0, NULL, NULL);
+                    if (len > 1) { gameArg.resize(size_t(len)); WideCharToMultiByte(CP_UTF8, 0, av[i] + 7, -1, &gameArg[0], len, NULL, NULL); gameArg.pop_back(); }
+                }
+            LocalFree(av);
+        }
+    }
     music_init();    // the front screen's music (nothing plays without a sound device)
     st_mark("music");
     update_tidy();   // what an update left behind - first: an unfinished one is undone before its file list is acted on
@@ -487,6 +502,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmdLine, int)
         set_message(a, std::to_string(n) + " file" + (n == 1 ? "" : "s") + " left over from an older Athelas moved into "
                        "the folder \"Old files - safe to delete\".", false);
     st_mark("leftovers checked");
+    {   // the Xbox games' saves from earlier versions into the shared Xbox saves folder (#117)
+        std::string msg;
+        xbox_saves_move(-1, msg);   // never stops anything at the start; what didn't move is moved later
+        if (!msg.empty()) set_message(a, msg, msg.find("couldn't") != std::string::npos);
+    }
     if (updates_on()) update_check_start(LAUNCHER_VERSION);
 
     bool playPending = !playArg.empty();
@@ -500,7 +520,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmdLine, int)
     };
     while (!a.quit || !may_close()) {
         // (a game's shortcut waits for the own-games question: Accept starts it, Decline closes Athelas - review)
-        if (playPending && !g_ownAsk && ImGui::GetFrameCount() > 1) { playPending = false; shortcut_play(a, playArg); }
+        // the copy RecompLauncher names is added once the own-copy question is answered, as a drop would be (review)
+        static bool gameAdded = false;
+        if (playPending && !gameArg.empty() && !gameAdded && !g_ownAsk && ImGui::GetFrameCount() > 1) { front_drop(a, gameArg.c_str()); gameAdded = true; }
+        if (playPending && !g_ownAsk && ImGui::GetFrameCount() > 2) { playPending = false; shortcut_play(a, playArg, gameArg); }
         test_pad_poll();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {

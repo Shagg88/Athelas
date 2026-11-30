@@ -1,6 +1,5 @@
 // The Lord of the Rings: The Third Age (original Xbox, NTSC-U). What the runtime asks of the game.
-// A first, bare description: the game's own options (frame rate, field of view, and so on) are added as their hooks
-// are found, as the other three ports have them.
+// Its options (frame rate, field of view, and so on) come from the hooks found so far; more are added as they are found.
 #include "app/app.h"
 #include "gpu/backend.h"
 namespace ta {
@@ -23,7 +22,7 @@ extern uint32_t g_button_pictures;  // src/game/ta_prompts.cpp
 void InitPrompts();
 void InitHud();                    // src/game/ta_hud.cpp
 extern bool g_hud_edges;              // src/game/ta_sharptext.cpp
-extern bool g_safe_area;            // src/game/ta_widescreen.cpp           // src/game/ta_movies.cpp
+extern bool g_safe_area;            // src/game/ta_widescreen.cpp
 extern uint32_t g_draw_percent;     // src/game/ta_widescreen.cpp
 extern uint32_t g_fov_percent;      // src/game/ta_widescreen.cpp
 extern uint32_t g_movie_zoom;        // src/game/ta_movies.cpp
@@ -68,7 +67,7 @@ const app::GameInfo app::kGame = {
     // the game's own settings, in the settings file's [graphics]; defaults as on the console
     .options = {{"graphics", "skip_logos", cfg::Type::Bool, "Skip opening logos",
                  "Go straight to the title screen at startup.", &ta::g_skip_logos},
-                {"graphics", "skip_all_videos", cfg::Type::Bool, "Skip all videos",
+                {"graphics", "skip_all_videos", cfg::Type::Bool, "Skip any video",
                  "Every movie ends as it starts, as if skipped with A, the opening logos included.",
                  &ta::g_skip_all_videos},
                 {"graphics", "fps", cfg::Type::Choice, "Frame rate",
@@ -128,7 +127,7 @@ const app::GameInfo app::kGame = {
     .presets = app::StandardPresets(),
     // [controls]: what A and B do (the menus and the battles' commands); the others show the button's name until
     // they are checked against the game
-    .button_actions = {"Select", "Back", "", "", "", "", "", ""},
+    .button_actions = {"Select", "Back", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},  // null: the button's own name
     .init = ta::Init,  // after the settings load: widescreen and frame rate
     .loaded = ta::Loaded,  // image in memory: TA_LEVEL (testing)
     .live_settings = {"graphics.fov", "graphics.draw_distance", "graphics.hud_edges", "gameplay.battle_speed",

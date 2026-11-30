@@ -282,6 +282,11 @@ int tp_of(GameKind k);
 bool tp_kind(GameKind k);
 void tp_use(App &a, int who);
 std::string tt_data_dir();
+std::string xbox_saves_dir();           // the four Xbox games' shared saves, "Xbox saves" beside Athelas (#117)
+std::string tt_saves_dir();             // this game's own part of it (E\\UDATA\\<title ID>)
+bool xbox_saves_move(int who, std::string &msg); // earlier versions' saves moved in (who -1: all); false when who's weren't
+bool xbox_port_running();
+bool recomplauncher_runs();             // started by RecompLauncher: its updates, not ours (updater_ui.cpp)               // an Xbox port's program is open (checked once a second)
 std::string tt_settings_path();
 std::string tt_log_path();
 std::string ports_ini();
@@ -322,7 +327,7 @@ std::string tt_summary(const App &a);
 // pages.cpp
 void draw_ui(App &a, ImVec2 size, SDL_Renderer *ren);
 void play_time_add(const std::string &key, unsigned long long secs);
-void shortcut_play(App &a, const std::string &key);
+void shortcut_play(App &a, const std::string &key, const std::string &copyUtf8 = std::string());
 void front_drop(App &a, const char *utf8);
 
 // main.cpp

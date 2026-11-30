@@ -106,8 +106,8 @@ const app::GameInfo app::kGame = {
     // 16:9 setting: a wider view and its HUD laid out for it), so the others have it on.
     .presets = app::StandardPresets(),
     // [controls]: what each Xbox button does, as the game's own Control\default.map names it
-    .button_actions = {"Attack", "Crouch", "Action", "Jump", "Use Belt Item", "Switch Weapons / Tools", "Target Left",
-                       "Target Right"},
+    .button_actions = {"Attack", "Block", "Action", "Jump", "Use Belt Item", "Switch Weapons / Tools", "Targeting mode",
+                       "Switch belt item"},
     .init = fotr::Init,  // after the settings load, before the window and boot
     .message = fotr::Message,  // window messages first: F1 hides the HUD
     .ui = fotr::FrameShown,  // each frame shown: wider screens tell menus from fades by it
@@ -119,10 +119,13 @@ const app::GameInfo app::kGame = {
     .file_hidden = fotr::MovieHidden,  // [graphics] skip_all_videos: the movies missing to the game
     .mouse_camera = true,  // the right stick turns the camera: the mouse can too ([keyboard] mouse_camera, #106)
     .camera_live = fotr::WorldShown,  // not in the front end's menus (it has no in_menus)
-    // the right stick up raises the camera to look down on Frodo (fotr_input.cpp): mouse forward looks up instead,
+    // the right stick up raises the camera to look down on Frodo (the old fotr_input.cpp found it): mouse forward looks up instead,
     // and Invert camera up/down and left/right reverse the mouse too (RecompLauncher report, 21 Nov)
     .mouse_camera_flip_y = true,
-    .camera_invert = true,   // [input] invert_camera_* (the shared ones; they were fotr_input.cpp's, #14)
+    // and the stick right swings the camera left around Frodo: the mouse moved right turns the view right (#115)
+    .mouse_camera_flip_x = true,
+    .camera_invert = true,   // [input] invert_camera_* (the shared ones; they were the old fotr_input.cpp's, #14)
+    .walk_tilt = 0.72f,      // past the game's own dead zone and threshold, each way (#115: the walk key stood still)
     .achievements = fotr::Achievements(),
     .discord_app_id = FOTRX_DISCORD_APP_ID,
     .activity = fotr::Activity,

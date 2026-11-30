@@ -2,7 +2,15 @@
 #include "app.h"
 
 // [Updates] Check in Athelas.ini: whether the launcher asks GitHub at start for the newest release's number (on by default)
-bool updates_on() { return GetPrivateProfileIntA("Updates", "Check", 1, ports_ini().c_str()) != 0; }
+// Started by RecompLauncher (it sets RECOMPLAUNCHER=1 for what it starts): it installs and updates Athelas itself, so
+// Athelas' own updater stays out of the way (two updaters replacing the same files). Started any other way, unchanged.
+bool recomplauncher_runs()
+{
+    const char *v = getenv("RECOMPLAUNCHER");
+    return v && !strcmp(v, "1");
+}
+
+bool updates_on() { return !recomplauncher_runs() && GetPrivateProfileIntA("Updates", "Check", 1, ports_ini().c_str()) != 0; }
 
 // "Update Athelas?": asked from the About tab or the header's button, drawn by the main window each frame
 bool g_askUpdate;
@@ -71,9 +79,12 @@ void update_section(App &a)
                                      "They aren't installed for Athelas " LAUNCHER_VERSION " yet.");
         if (st == -1) ImGui::TextColored(C_BAD, "%s", err.c_str());
         else ImGui::TextUnformatted("Your settings, saves and achievements are kept.");
-        if (a.running) ImGui::BeginDisabled();   // not over a game that's running
-        if (ImGui::Button("Install the ARM64 builds")) update_install_start(LAUNCHER_VERSION);
-        if (a.running) ImGui::EndDisabled();
+        if (recomplauncher_runs()) ImGui::TextUnformatted("RecompLauncher installs Athelas here: its next update brings them.");
+        else {
+            if (a.running) ImGui::BeginDisabled();   // not over a game that's running
+            if (ImGui::Button("Install the ARM64 builds")) update_install_start(LAUNCHER_VERSION);
+            if (a.running) ImGui::EndDisabled();
+        }
     } else if (!v.empty()) {
         ImGui::TextColored(C_GOLD_H, "Athelas %s is out (you have " LAUNCHER_VERSION ").", v.c_str());
         if (st == -1) ImGui::TextColored(C_BAD, "%s", err.c_str());
@@ -83,7 +94,8 @@ void update_section(App &a)
         if (ImGui::Button("Open the download page")) ShellExecuteA(NULL, "open", update_page(), NULL, NULL, SW_SHOWNORMAL);
     } else {
         // (update_checked: GitHub answered, or couldn't be reached - as COGBox says it)
-        if (!updates_on()) status_dot(true, true, "Athelas " LAUNCHER_VERSION " - checking for updates is off", nullptr);
+        if (recomplauncher_runs()) status_dot(true, false, "Athelas " LAUNCHER_VERSION " - RecompLauncher keeps it up to date", nullptr);
+        else if (!updates_on()) status_dot(true, true, "Athelas " LAUNCHER_VERSION " - checking for updates is off", nullptr);
         else if (!update_checked()) status_dot(false, true, "Athelas " LAUNCHER_VERSION " - checking for updates...", nullptr);
         else status_dot(true, false, "Athelas " LAUNCHER_VERSION " - the latest (or GitHub and GitLab couldn't be reached)", nullptr);
     }

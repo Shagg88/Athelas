@@ -1,3 +1,4 @@
+bool recomplauncher_runs();   // updater_ui.cpp
 #include <functional>
 // update.h: GitLab answers /-/releases/permalink/latest with a redirect to /-/releases/<tag>; the version is read
 // from that address, without following it (no API, nothing to parse but one header). GitLab since 9 Nov 2026 (the
@@ -103,6 +104,7 @@ static DWORD WINAPI check(void *)
 
 void update_check_start(const std::string &current)
 {
+    if (recomplauncher_runs()) return;   // RecompLauncher updates Athelas (updater_ui.cpp)
     if (InterlockedExchange(&g_started, 1)) return;
     InitializeCriticalSection(&g_lock);
     g_current = current;
@@ -486,6 +488,7 @@ static DWORD WINAPI install_thread(void *)
 
 void update_install_start(const std::string &version)
 {
+    if (recomplauncher_runs()) return;   // RecompLauncher installs updates (and the ARM64 builds come with its releases)
     if (g_istate == 1 || g_istate == 2 || g_istate == 3) return;
     g_exe_dir = exe_dir_w();
     g_iversion = version;

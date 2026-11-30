@@ -66,7 +66,7 @@ if [ -d mods ]; then
         fi
     done
 fi
-cp launcher/build/Athelas.exe dist-files/README.txt "$OUT/"
+cp launcher/build/Athelas.exe dist-files/README.txt dist-files/recomplauncher.json "$OUT/"   # recomplauncher.json: RecompLauncher (#124)
 # What's new (GitHub #51): every release's notes, newest first, without their checksum lists, read by the launcher
 for f in $(ls docs/release-notes-*.md | sed 's/.*release-notes-//; s/\.md$//' | sort -t. -k1,1nr -k2,2nr -k3,3nr); do
     # (and without badges: a picture's link would show as raw text)

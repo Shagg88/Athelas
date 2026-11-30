@@ -2,6 +2,8 @@
 #include "app.h"
 
 #include <functional>
+#include <windows.h>
+#include <tlhelp32.h>
 
 // ---------------------------------------------------------------------------
 // The Two Towers (Xbox), played through its PC port, TwoTowers.exe.
@@ -119,7 +121,7 @@ static void rx_import(App &a)
     if (!ini.empty() && file_there(ini)) {
         SHCreateDirectoryExA(NULL, tt_data_dir().c_str(), NULL);
         std::string out, args = "--import-ini \"" + ini + "\" --config \"" + tt_settings_path() + "\" --log \"" +
-                                tt_data_dir() + "\\rotkx-import.log\" --no-dialogs";
+                                tt_data_dir() + "\\rotkx-import.log\" --no-dialogs --launcher";
         if (!run_capture(a.tt.exe, args, out, 30000).ok()) return;   // tried again the next time
     }
     WritePrivateProfileStringA("Xbox", "ROTKSettingsImported", "1", ports_ini().c_str());
@@ -200,6 +202,193 @@ bool tt_save(App &a)
     return true;
 }
 
+// One saves folder for the four Xbox games (GitHub #117), "Xbox saves" beside Athelas, laid out as the console's hard
+// disk: each game keeps its saves under E\UDATA\<its title ID>, so they share it as on an Xbox and a sync tool
+// (RecompLauncher) needs one path. Earlier versions kept a hard disk per game (<game>\saves); those are moved in
+// (xbox_saves_move), file by file, never over a file already there, and the old folder is then renamed, not deleted.
+std::string xbox_saves_dir() { return exe_dir() + "\\Xbox saves"; }
+
+static const char *title_id(int who)   // k_tomlPorts order: TT, Fellowship, ROTK, Third Age
+{
+    static const char *ids[] = { "45410010", "56550004", "4541003e", "4541005f" };
+    return ids[who >= 0 && who < 4 ? who : 0];
+}
+
+// this game's own saves in the shared folder (the About page's Back up, Restore and Saves)
+std::string tt_saves_dir() { return xbox_saves_dir() + "\\E\\UDATA\\" + title_id(g_ttWho); }
+
+// The move into Xbox saves (review, 28 Nov): only the save data (E\UDATA and E\TDATA), one save at a time and each in
+// one step (a folder renamed on the same disk: a save is never split between two places); a save the shared folder
+// already has under that name stays where it was. The caches (C, X, Y, Z) aren't moved: they are per title now
+// (Xbox saves\cache\<title ID>) and are made again. A folder that is a link (a sync tool's) is never emptied.
+struct MoveTally { int moved = 0, kept = 0, failed = 0, links = 0; DWORD err = 0; };
+
+static int count_files(const std::string &dir, long long &bytes)
+{
+    int n = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        std::string name = fd.cFileName;
+        if (name == "." || name == "..") continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) n += count_files(dir + "\\" + name, bytes);
+        else { n++; bytes += ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow; }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return n;
+}
+
+// a save folder onto another disk (Xbox saves made a link to one): copied under another name, checked, then given
+// its name in one step; the old one stays in the renamed old folder (review, 28 Nov)
+static bool copy_folder_across(const std::string &from, const std::string &to)
+{
+    std::string tmp = to + ".copying";
+    std::string f = from; f.push_back('\0');
+    std::string t = tmp; t.push_back('\0');
+    SHFILEOPSTRUCTA op; memset(&op, 0, sizeof op);
+    op.wFunc = FO_COPY; op.pFrom = f.c_str(); op.pTo = t.c_str();
+    op.fFlags = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI | FOF_SILENT;
+    long long b1 = 0, b2 = 0;
+    bool ok = SHFileOperationA(&op) == 0 && !op.fAnyOperationsAborted;
+    ok = ok && count_files(from, b1) == count_files(tmp, b2) && b1 == b2 && MoveFileA(tmp.c_str(), to.c_str());
+    if (!ok && GetFileAttributesA(tmp.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::string d = tmp; d.push_back('\0');
+        SHFILEOPSTRUCTA del; memset(&del, 0, sizeof del);
+        del.wFunc = FO_DELETE; del.pFrom = d.c_str();
+        del.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+        SHFileOperationA(&del);
+    }
+    return ok;
+}
+
+static bool is_link(const std::string &p)
+{
+    DWORD at = GetFileAttributesA(p.c_str());
+    return at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+// every entry of from (a title's folder: its saves are folders, its title pictures files) moved into to in one step
+static void move_entries(const std::string &from, const std::string &to, MoveTally &n)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((from + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SHCreateDirectoryExA(NULL, to.c_str(), NULL);
+    do {
+        std::string name = fd.cFileName;
+        if (name == "." || name == "..") continue;
+        std::string f = from + "\\" + name, d = to + "\\" + name;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { n.links++; continue; }
+        bool dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (GetFileAttributesA(d.c_str()) != INVALID_FILE_ATTRIBUTES) { n.kept++; continue; }   // there already: that one stays
+        if (MoveFileExA(f.c_str(), d.c_str(), MOVEFILE_WRITE_THROUGH | (dir ? 0 : MOVEFILE_COPY_ALLOWED))) { n.moved++; continue; }
+        DWORD e = GetLastError();
+        if (dir && e == ERROR_NOT_SAME_DEVICE && copy_folder_across(f, d)) { n.moved++; continue; }
+        n.failed++;
+        n.err = e;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+
+static bool port_exe_running()   // any of the four ports' programs open (from an earlier launcher, a shortcut)
+{
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (s == INVALID_HANDLE_VALUE) return true;   // can't tell: as if one were
+    PROCESSENTRY32 e;
+    e.dwSize = sizeof e;
+    bool found = false;
+    for (BOOL more = Process32First(s, &e); more && !found; more = Process32Next(s, &e))
+        for (const TomlPortId &p : k_tomlPorts) {
+            std::string x = p.exe, arm = x.substr(0, x.size() - 4) + "-arm64.exe";
+            if (!_stricmp(e.szExeFile, x.c_str()) || !_stricmp(e.szExeFile, arm.c_str())) found = true;
+        }
+    CloseHandle(s);
+    return found;
+}
+
+bool xbox_port_running()   // looked at once a second at most (the About page asks every frame)
+{
+    static ULONGLONG at = 0;
+    static bool last = false;
+    ULONGLONG now = GetTickCount64();
+    if (!at || now - at >= 1000) { last = port_exe_running(); at = now; }
+    return last;
+}
+
+// Each Xbox game's own saves folder from an earlier version moved into Xbox saves: at the launcher's start (who -1,
+// every game, never stopping anything) and before a game's Play (who: that game). False only when that game's saves
+// couldn't all be moved (Play then waits); msg gathers what the player should know, failures first.
+bool xbox_saves_move(int who, std::string &msg)
+{
+    std::string bad, info;
+    if (port_exe_running()) {   // never from under a running game: a save it then wrote would land in the old folder
+        bool mine = false, any = false;
+        for (int i = 0; i < 4; i++)
+            if (GetFileAttributesA((port_data_dir(k_tomlPorts[i].dir, k_tomlPorts[i].oldDir) + "\\saves").c_str()) != INVALID_FILE_ATTRIBUTES) {
+                any = true;
+                if (i == who) mine = true;
+            }
+        if (mine) msg = "Close the game first: this game's saves are moved into the shared Xbox saves folder before it starts.";
+        else if (any && who < 0) msg = "Some saves are moved into the shared Xbox saves folder once the game that is open is closed.";
+        return !mine;
+    }
+    bool ok = true;
+    for (int i = 0; i < 4; i++) {
+        const TomlPortId &p = k_tomlPorts[i];
+        std::string old = port_data_dir(p.dir, p.oldDir) + "\\saves";
+        DWORD at = GetFileAttributesA(old.c_str());
+        if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (is_link(old) || is_link(old + "\\E") || is_link(old + "\\E\\UDATA")) {   // a sync tool's: never emptied
+            info += std::string(p.game) + "'s saves folder is a link, so it wasn't moved. Since 1.9.5 the Xbox games keep "
+                    "their saves in " + xbox_saves_dir() + ": point the link there instead. ";
+            continue;
+        }
+        MoveTally n;
+        for (const char *part : { "UDATA", "TDATA" }) {
+            std::string from = old + "\\E\\" + part, to = xbox_saves_dir() + "\\E\\" + part;
+            WIN32_FIND_DATAA fd;
+            HANDLE h = FindFirstFileA((from + "\\*").c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do {   // each title's folder
+                std::string tid = fd.cFileName;
+                if (tid == "." || tid == "..") continue;
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { n.links++; continue; }
+                move_entries(from + "\\" + tid, to + "\\" + tid, n);
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+        if (n.failed) {   // the rest stays; it is moved next time (a save is whole in one place or the other)
+            char code[32];
+            snprintf(code, sizeof code, "Windows error %lu", (unsigned long)n.err);
+            std::string m = std::to_string(n.failed) + " of " + std::string(p.game) + "'s saves couldn't be moved to " +
+                            xbox_saves_dir() + " yet (" + code + (n.err == ERROR_SHARING_VIOLATION || n.err == ERROR_ACCESS_DENIED
+                                                                    ? ", a file in use?" : "") +
+                            "). They are still in " + old + " and are moved next time. ";
+            bad += m;
+            if (i == who) ok = false;
+            continue;
+        }
+        std::string to = old + " (moved to Xbox saves)";
+        for (int k = 2; GetFileAttributesA(to.c_str()) != INVALID_FILE_ATTRIBUTES && k < 100; k++)
+            to = old + " (moved to Xbox saves " + std::to_string(k) + ")";
+        if (!MoveFileA(old.c_str(), to.c_str())) {
+            bad += std::string(p.game) + "'s old saves folder couldn't be renamed (" + old + "); its saves are in Xbox saves. ";
+        } else {
+            if (n.kept)
+                info += std::to_string(n.kept) + " of " + std::string(p.game) + "'s old saves had the same name as one already in "
+                        "Xbox saves, which was kept; the old copies are in " + to + ". ";
+            if (n.links)
+                info += std::to_string(n.links) + " of " + std::string(p.game) + "'s saves are links, so they weren't moved: they "
+                        "are in " + to + "; point them at " + xbox_saves_dir() + " instead. ";
+        }
+    }
+    msg = bad + info;
+    while (!msg.empty() && msg.back() == ' ') msg.pop_back();
+    return ok;
+}
+
 void tt_play(App &a, const LibGame &g)
 {
     if (update_busy()) { set_message(a, "Wait for the update to finish installing, then press Play.", true); return; }
@@ -255,7 +444,9 @@ void tt_play(App &a, const LibGame &g)
         if (GetFileAttributesA(ready.c_str()) != INVALID_FILE_ATTRIBUTES) finish();   // cut short last time
         static std::string warned;   // a copy that failed once: the second Play starts the game anyway
         bool imported = GetFileAttributesA(mark.c_str()) != INVALID_FILE_ATTRIBUTES;
-        if (!imported && !has_saves(saves) && has_saves(old) && warned != old) {
+        // old\\'s saves, not its caches: a port started on its own writes hdd\\cache since 1.9.5 (review, 28 Nov)
+        if (!imported && !has_saves(saves) && !has_saves(tt_saves_dir()) &&
+            has_saves(old + "\\E\\UDATA\\" + title_id(g_ttWho)) && warned != old) {
             SHCreateDirectoryExA(NULL, copying.c_str(), NULL);
             bool ok = shell(FO_COPY, old + "\\*", copying) && has_saves(copying) && MoveFileA(copying.c_str(), ready.c_str());
             if (!ok) shell(FO_DELETE, copying, "");
@@ -269,15 +460,24 @@ void tt_play(App &a, const LibGame &g)
         }
         // once only: saves deleted in the game later (to start afresh) don't come back from hdd\ (review); also for
         // saves brought over by an earlier version
-        if (!imported && has_saves(saves))
+        if (!imported && (has_saves(saves) || has_saves(tt_saves_dir())))
             if (FILE *f = fopen(mark.c_str(), "wb")) { fputs("Saves brought over from the game's hdd folder (or not needed).\r\n", f); fclose(f); }
+    }
+    // the game's own folder (and saves just brought over from hdd\\) into the shared Xbox saves (#117); only this
+    // game's saves not moving stops its Play
+    {
+        std::string msg;
+        int who = g_ttWho;
+        bool ok = xbox_saves_move(who, msg);
+        if (!ok) { set_message(a, msg, true); return; }
+        if (!msg.empty()) set_message(a, msg, msg.find("couldn't") != std::string::npos);
     }
     std::string shots = exe_dir() + "\\Screenshots";   // with ROTK's; the names start TT_
     // a folder at the top of a drive ("E:\"): its closing backslash would escape the closing quote, so it is doubled
     std::string gp = g.path;
     if (!gp.empty() && gp.back() == '\\') gp += '\\';
     std::string args = "--game \"" + gp + "\" --config \"" + tt_settings_path() + "\" --textures \"" + tex +
-                       "\" --log \"" + tt_log_path() + "\" --saves \"" + saves + "\" --shader-cache \"" + tt_data_dir() +
+                       "\" --log \"" + tt_log_path() + "\" --saves \"" + xbox_saves_dir() + "\" --shader-cache \"" + tt_data_dir() +
                        "\\shadercache\" --screenshots \"" + shots + "\" --no-dialogs --launcher";
     // The Return of the King: the PC version's folder, whose Data its Sharper text reads (beside its ROTKFix.ini)
     if (tp().kind == GK_ROTK_XBOX && !a.dir.empty()) args += " --ini \"" + a.dir + "\\ROTKFix.ini\"";

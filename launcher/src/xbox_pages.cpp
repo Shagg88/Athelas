@@ -1124,7 +1124,7 @@ static void tt_tab_controls(App &a)
     }
 }
 
-// ---- The Two Towers' Gameplay tab (ROTK has none): difficulty adjustments, then anything else in [gameplay]
+// ---- The Xbox ports' Gameplay tab: difficulty adjustments, then anything else in [gameplay]
 static void tt_tab_gameplay(App &a)
 {
     std::vector<std::string> done;
@@ -1269,7 +1269,7 @@ static void tt_about(App &a)
         if (ImGui::Button("Cancel", ImVec2(S(150), 0)) || dialog_back()) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    saves_section(a, tp().game, tt_data_dir() + "\\saves", tt_data_dir() + "\\shadercache");
+    saves_section(a, tp().game, tt_saves_dir(), tt_data_dir() + "\\shadercache");
     report_section(a);
     about_credits(a);
 }

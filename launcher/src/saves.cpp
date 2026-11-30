@@ -24,7 +24,8 @@ void saves_section(App &a, const std::string &game, const std::string &saves, co
         ImGui::SameLine();
     }
     std::string where = "Saves: " + (saves.empty() ? std::string("(not found)") : saves);
-    bool busy = a.running != NULL || saves.empty();
+    // also while a port started outside the launcher runs (a Steam shortcut): its saves may be half written
+    bool busy = a.running != NULL || saves.empty() || xbox_port_running();
     if (busy) ImGui::BeginDisabled();
     if (ImGui::Button("Back up saves")) {
         // one walk of the saves, in backup_folder (it was two: folder_has_files first)

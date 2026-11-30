@@ -7,7 +7,7 @@
 //
 // [graphics] fov (70 to 150, percent of the game's own): the camera's view angle (radians at camera+0xE0) is widened
 // through the tangent of its half angle while the game builds its view from it: 0xC8060 (ecx the view, its camera at
-// [ecx+4]; the projection and the values it culls with, +0x318 tan, +0x31C its inverse) and 0x11F450 (eax the
+// [ecx+4]; its projection from +0x318 tan, +0x31C its inverse; its culling values +0x2F0..+0x30C, see WidenCulling) and 0x11F450 (eax the
 // camera; its tangents at +0xEC, +0xF4). The game's own value is put back after, so nothing else sees the change.
 // Narrow cameras (zoomed shots, under 25 degrees) are left alone, as in the ROTK port.
 //
@@ -21,6 +21,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 #include "app/app.h"
 #include "core/log.h"
@@ -131,12 +133,49 @@ float WidenFov(uint32_t camera) {
 }
 }  // namespace
 
+// widescreen: the view's culling values widened to the frame (GitHub #119: chests, save points and scenery near the
+// sides vanished before the screen's edge). 0xC8060 builds them from the camera's horizontal angle (the 4:3 picture):
+// +0x2F0 the tangent of half of it, +0x2F4 the vertical one (+0x2F0 times 3/4), the side planes' normal +0x2F8, +0x300
+// (t, 1 over the root of 1 + t*t), and a second pair +0x308, +0x30C for a wider frustum built from the same tangent.
+// The projection (+0x318, +0x31C and the matrix at +0x50) is left: the renderer's hook widens that (Projection above).
+static void WidenCulling(uint32_t view) {
+    if (!app::Widescreen()) return;
+    float s = app::FrameAspect() / (4.0f / 3.0f);
+    float th = GuestF(view + 0x2F0), tv = GuestF(view + 0x2F4);
+    if (!(th > 0.0f && th < 100.0f) || s < 1.01f) return;
+    float shape = tv / th;
+    if (!(shape > 0.73f && shape < 0.77f)) return;  // only the 4:3 views the projection hook widens too
+    float t = th * s, inv = 1.0f / std::sqrt(1.0f + t * t);
+    GuestWF(view + 0x2F0, t);
+    GuestWF(view + 0x2F8, t * inv);
+    GuestWF(view + 0x300, inv);
+    // the second pair only when 0xC8060 wrote it this time: if it ever kept it, the value there is the one widened
+    // last time (remembered per view) and is left, so it never grows call after call (review, 28 Nov)
+    static std::mutex m;
+    static std::unordered_map<uint32_t, float> written;
+    float inv2 = GuestF(view + 0x30C), sin2 = GuestF(view + 0x308);
+    std::lock_guard<std::mutex> l(m);
+    auto w = written.find(view);
+    bool kept = w != written.end() && w->second == sin2;
+    if (!kept && inv2 > 0.0f && inv2 <= 1.0f) {
+        float k = sin2 / inv2 * s, i2 = 1.0f / std::sqrt(1.0f + k * k);
+        GuestWF(view + 0x308, k * i2);
+        GuestWF(view + 0x30C, i2);
+        if (written.size() > 256) written.clear();
+        written[view] = k * i2;
+    }
+    static std::atomic<int> logged{0};
+    if (!logged++) LOGR("ta: the view's culling widened to the frame (x%.3f, #119)", s);
+}
+
 X86_EXTERN_FUNC(__imp__sub_000C8060);
 X86_FUNC(sub_000C8060) {
+    uint32_t view = ctx.ecx;
     uint32_t camera = ::kernel::R32(ctx.ecx + 4);
     float own = WidenFov(camera);
     __imp__sub_000C8060(ctx, base);
     if (own >= 0.0f) GuestWF(camera + 0xE0, own);
+    WidenCulling(view);
 }
 
 X86_EXTERN_FUNC(__imp__sub_0011F450);

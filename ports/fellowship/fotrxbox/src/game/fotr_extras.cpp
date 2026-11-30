@@ -53,3 +53,23 @@ X86_FUNC(sub_00121460) {
 #endif
     __imp__sub_00121460(ctx, base);
 }
+
+// GitHub #122 (a player's friend, after 66 minutes, with the quest journal open): 0x194620 (thiscall-like: the object
+// in edi, the result struct in esi, one argument, ret 4) read [edi+0xD] with edi null and the game closed. Its caller
+// 0x96D30 takes edi from [ebx+0x104], empty for that moment. With no object there, the result says "nothing"
+// (kind 0, as no entry; +0x10 0x11, the value it uses for another owner) and the caller goes on; logged once.
+X86_EXTERN_FUNC(__imp__sub_00194620);
+X86_FUNC(sub_00194620) {
+    if (ctx.edi < 0x10000 || !mem::IsCommitted(ctx.edi + 0xD)) {
+        if (ctx.esi >= 0x10000 && mem::IsCommitted(ctx.esi + 0x1B)) {   // the whole 0x1C-byte result (review, 29 Nov)
+            for (uint32_t o = 0; o < 0x1C; o += 4) ::kernel::W32(ctx.esi + o, 0);
+            ::kernel::W32(ctx.esi + 0x10, 0x11);
+        }
+        ctx.eax = 0;
+        ctx.esp += 8;  // its ret 4
+        static bool logged = false;
+        if (!logged) logged = true, LOGR("fotr: an entry the game looked up wasn't there (edi %08X); taken as none (#122)", ctx.edi);
+        return;
+    }
+    __imp__sub_00194620(ctx, base);
+}

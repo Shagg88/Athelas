@@ -7,6 +7,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <chrono>
 #include <windows.h>
 
 #include <algorithm>
@@ -164,17 +165,37 @@ void Merge(int port, input::Pad& p) {
     const Bindings& b = Get();
     p.connected = true;  // the game sees a controller on the port, so the keys work without one plugged in
     HWND w = static_cast<HWND>(app::Window());
-    if (!w || GetForegroundWindow() != w || app::OverlayOpen()) return;
+    if (!w || GetForegroundWindow() != w || app::OverlayOpen()) {
+        // the mouse's movement and wheel meanwhile (scrolling the F10 menu, another window) don't reach the game later
+        g_mouse_dx = 0;
+        g_mouse_dy = 0;
+        g_wheel = 0;
+        return;
+    }
     bool mouse_ok = Over();
     bool menus = app::kGame.in_menus && app::kGame.in_menus();
+    // the wheel and the right click in the menus: a game that can't tell its menus (The Fellowship) has them whenever
+    // its world isn't on screen (#115: the wheel did nothing in its menus)
+    bool mouse_menus = menus || (!app::kGame.in_menus && app::kGame.camera_live && !app::kGame.camera_live());
     bool held[kCount] = {};
     bool any = false;
     bool right_click = false;  // the right button held, in the menus going back instead of its action
     uint64_t latched[4];
     for (int i = 0; i < 4; i++) latched[i] = g_latched[i].exchange(0);
+    int32_t dx = g_mouse_dx.exchange(0), dy = g_mouse_dy.exchange(0), raw = g_wheel.exchange(0);
+    int32_t wheel = raw / WHEEL_DELTA;   // whole notches; the rest waits for the next steps
+    if (!mouse_ok) dx = dy = wheel = raw = 0;
+    if (raw % WHEEL_DELTA) g_wheel += raw % WHEEL_DELTA;
+    // a notch is a tap of WheelUp or WheelDown, for moves bound to the wheel (#115), held for three reads so a game
+    // reading its pad less often than this runs (logic at 30, picture at 120) still sees it
+    static int wheel_up = 0, wheel_down = 0;
+    if (wheel > 0) wheel_up = 3;
+    if (wheel < 0) wheel_down = 3;
+    if (wheel_up > 0) { latched[0] |= 1ull << 0x0E; wheel_up--; }
+    if (wheel_down > 0) { latched[0] |= 1ull << 0x0F; wheel_down--; }
     for (uint32_t a = 0; a < kCount; a++)
         for (uint8_t vk : b.vk[a]) {
-            if (menus && s.mouse_menus && vk == VK_RBUTTON) {
+            if (mouse_menus && s.mouse_menus && vk == VK_RBUTTON) {
                 right_click = right_click || Down(vk, mouse_ok, latched);
                 continue;
             }
@@ -183,15 +204,20 @@ void Merge(int port, input::Pad& p) {
                 any = true;
             }
         }
-    int32_t dx = g_mouse_dx.exchange(0), dy = g_mouse_dy.exchange(0), raw = g_wheel.exchange(0);
-    int32_t wheel = raw / WHEEL_DELTA;   // whole notches; the rest waits for the next steps
-    if (!mouse_ok) dx = dy = wheel = raw = 0;
-    if (raw % WHEEL_DELTA) g_wheel += raw % WHEEL_DELTA;
-    if (menus && s.mouse_menus) {
+    if (mouse_menus && s.mouse_menus) {
         if (right_click) held[kB] = any = true;
         if (wheel > 0) held[kDpadUp] = any = true;
         if (wheel < 0) held[kDpadDown] = any = true;
     }
+    // the mouse's movement as a rate, counts per 60th of a second: read once a frame, the same hand movement gave half
+    // the tilt at 120 fps that it gave at 60, so the mouse felt slower the faster the game ran (#115)
+    // A fine clock: GetTickCount64 moves in 15.6 ms steps, which made the same movement give up to four times the tilt
+    // on alternate frames (review, 28 Nov)
+    static std::chrono::steady_clock::time_point last{};
+    auto now = std::chrono::steady_clock::now();
+    float per = last.time_since_epoch().count() ? std::chrono::duration<float>(now - last).count() * 60.0f : 1.0f;
+    last = now;
+    per = std::max(0.25f, std::min(4.0f, per));
     // mouse aiming: while the ranged attack's keys are held, the mouse's movement holds the left stick over, as far as
     // it moved (about 40 counts for full tilt at 100%), easing back over a few frames when it stops
     float ax = 0, ay = 0;
@@ -201,8 +227,8 @@ void Merge(int port, input::Pad& p) {
             float v = want != 0 ? want : cur * 0.6f;
             return std::fabs(v) < 0.02f ? 0.0f : std::max(-1.0f, std::min(1.0f, v));
         };
-        g_aim_x = toward(g_aim_x, float(dx) * k);
-        g_aim_y = toward(g_aim_y, float(s.mouse_invert_y ? dy : -dy) * k);
+        g_aim_x = toward(g_aim_x, float(dx) / per * k);
+        g_aim_y = toward(g_aim_y, float(s.mouse_invert_y ? dy : -dy) / per * k);
         ax = g_aim_x;
         ay = g_aim_y;
         if (ax != 0 || ay != 0) any = true;
@@ -223,9 +249,10 @@ void Merge(int port, input::Pad& p) {
         // mouse camera was upside down in The Fellowship, and its invert settings left the mouse as it was)
         bool flip_y = s.mouse_invert_y != app::kGame.mouse_camera_flip_y;
         if (app::kGame.camera_invert && s.invert_camera_y) flip_y = !flip_y;
-        bool flip_x = app::kGame.camera_invert && s.invert_camera_x;
-        g_cam_x = toward(g_cam_x, float(flip_x ? -dx : dx) * k);
-        g_cam_y = toward(g_cam_y, float(flip_y ? dy : -dy) * k);
+        bool flip_x = app::kGame.mouse_camera_flip_x;
+        if (app::kGame.camera_invert && s.invert_camera_x) flip_x = !flip_x;
+        g_cam_x = toward(g_cam_x, float(flip_x ? -dx : dx) / per * k);
+        g_cam_y = toward(g_cam_y, float(flip_y ? dy : -dy) / per * k);
         cx = g_cam_x;
         cy = g_cam_y;
         if (cx != 0 || cy != 0) any = true;
@@ -246,11 +273,13 @@ void Merge(int port, input::Pad& p) {
         }
         held[kB] = held[kB] || start;
     }
-    // the left stick: the keys' direction at full tilt (a diagonal no further than a straight push), half with walk
+    // the left stick: the keys' direction at full tilt (a diagonal no further than a straight push), part way with walk (half, or the game's walk_tilt)
     int mx = int(held[kMoveRight]) - int(held[kMoveLeft]), my = int(held[kMoveUp]) - int(held[kMoveDown]);
     if (mx || my) {
-        float len = held[kWalk] ? 0.5f : 1.0f;
-        if (mx && my) len *= 0.70710678f;
+        float walk = app::kGame.walk_tilt > 0.0f ? app::kGame.walk_tilt : 0.5f;
+        float len = held[kWalk] ? walk : 1.0f;
+        // a diagonal no further than a straight push; a game's own walk tilt is per direction (each way past its threshold)
+        if (mx && my && !(held[kWalk] && app::kGame.walk_tilt > 0.0f)) len *= 0.70710678f;
         p.lx = int16_t(std::lround(mx * len * 32767));
         p.ly = int16_t(std::lround(my * len * 32767));
     } else if (ax != 0 || ay != 0) {

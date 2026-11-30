@@ -287,6 +287,8 @@ constexpr uint32_t kSlRead = uint32_t(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
 
 // the frame's constants for DLSS and DLSS-G: identity camera matrices, as the console games' camera is unknown (DLSS
 // works from the motion vectors and depth alone)
+bool SlSetFrameConstants(sl::Constants c, uint32_t frame, const sl::FrameToken& token, const sl::ViewportHandle& view);
+
 sl::Constants SlIdentityConstants(float jx, float jy, float aspect, bool reset) {
     sl::Constants c{};
     for (sl::float4x4* m : {&c.cameraViewToClip, &c.clipToCameraView, &c.clipToLensClip, &c.clipToPrevClip, &c.prevClipToClip})
@@ -350,7 +352,7 @@ public:
         uint32_t index = g_fg_kind == kFgDlss ? g_frame_id.load() : g_dlss_frame++;   // never restarts at 0 for a new Dlss
         if (slGetNewFrameToken(token, &index) != sl::Result::eOk || !token) return false;
         sl::Constants c = SlIdentityConstants(f.jitter_x, f.jitter_y, float(f.out_w) / float(std::max(f.out_h, 1u)), f.reset);
-        if (slSetConstants(c, *token, view_) != sl::Result::eOk) {
+        if (!SlSetFrameConstants(c, index, *token, view_)) {
             static int logged = 0;
             if (logged++ < 3) LOGR("upscaler: DLSS did not take the frame's settings; the normal picture instead");
             return false;
@@ -1082,6 +1084,26 @@ bool g_dlssg_failed = false;        // Streamline refused the options: no more t
 uint32_t g_dlssg_bufs = 0;          // the swap chain's buffer count
 uint32_t g_dlssg_max = 0;           // Streamline's numFramesToGenerateMax (0: not known)
 
+// A frame's common constants, set once (review of #120's log, 29 Nov): DLSS's evaluation and DLSS-G's preparation both
+// set them for the same frame token, from slightly different numbers (the output's shape against the shown area's),
+// and Streamline refused the second set every frame ("different 'common' constants multiple times within the same
+// frame"). The first set for a frame is kept, and a later one for that frame repeats it exactly.
+std::mutex g_sl_consts_lock;
+uint32_t g_sl_consts_frame = UINT32_MAX;
+sl::Constants g_sl_consts{};
+
+bool SlSetFrameConstants(sl::Constants c, uint32_t frame, const sl::FrameToken& token, const sl::ViewportHandle& view) {
+    {
+        std::lock_guard<std::mutex> l(g_sl_consts_lock);
+        if (g_sl_consts_frame == frame) c = g_sl_consts;
+        else {
+            g_sl_consts_frame = frame;
+            g_sl_consts = c;
+        }
+    }
+    return slSetConstants(c, token, view) == sl::Result::eOk;
+}
+
 sl::FrameToken* SlToken() {
     sl::FrameToken* t = nullptr;
     uint32_t id = g_frame_id;
@@ -1227,7 +1249,7 @@ bool DlssgPrepare(const FgFrame& f) {
     // the frame's constants set here as well, not only by DLSS's evaluation: the same identity set, for the same
     // frame token and viewport (an upscaler changed in the game leaves none set)
     sl::Constants c = SlIdentityConstants(f.jitter_x, f.jitter_y, float(f.vw) / float(std::max(f.vh, 1u)), f.reset);
-    if (slSetConstants(c, *token, kSlView) != sl::Result::eOk) {
+    if (!SlSetFrameConstants(c, g_frame_id, *token, kSlView)) {
         static int logged = 0;
         if (logged++ < 3) LOGR("frame generation: DLSS did not take the frame's constants");
         return false;

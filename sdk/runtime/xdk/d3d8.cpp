@@ -633,7 +633,21 @@ HLE_STDCALL(D3DResource_IsBusy, 1) {
     if ((common & 0x780000) || (parent && (R32(parent) & 0x780000))) return 1;  // internal reference count
     return g_backend && g_backend->Busy(res) ? 1 : 0;
 }
-HLE_STDCALL(D3D_BlockOnTime, 2) { return 0; }
+// The XDK's wait for the GPU to pass a point in its push buffer (time a[0]), used by its inlined locks before the CPU
+// writes into a vertex buffer or texture the GPU may still read (The Third Age: 0xCE286, 0xD1A78, 0xD1C2C, 0xD8947,
+// 0xD898E). Drawn on the calling thread, every recorded draw has already read its memory, so there is nothing to wait
+// for. On the render thread (second_core) a recorded draw reads vertex and texture memory only when it runs: without
+// a wait the game rewrote a character's vertices while its draw still waited, and the figures were drawn as spikes
+// (GitHub #120, Helm's Deep). The push buffer's times aren't ours, so it waits for everything recorded so far.
+HLE_STDCALL(D3D_BlockOnTime, 2) {
+    DeviceLock lock;
+    if (g_backend && RenderThread()) {
+        static std::atomic<uint32_t> waits{0};
+        if (waits++ == 0) LOGR("d3d: the game waits for the drawing before writing into its buffers (D3D_BlockOnTime, #120)");
+        g_backend->WaitFence(g_backend->Fence());
+    }
+    return 0;
+}
 HLE_STDCALL(D3DDevice_BlockOnFence, 1) {
     DeviceLock lock;
     if (g_backend) g_backend->WaitFence(a[0]);

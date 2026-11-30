@@ -598,7 +598,7 @@ static std::string kb_display(const std::string &list)
 {
     static const struct { const char *from, *to; } k[] = {
         { "Mouse1", "Left mouse" }, { "Mouse2", "Right mouse" }, { "Mouse3", "Middle mouse" }, { "Mouse4", "Mouse 4" },
-        { "Mouse5", "Mouse 5" }, { "LCtrl", "Left Ctrl" }, { "RCtrl", "Right Ctrl" }, { "LShift", "Left Shift" },
+        { "Mouse5", "Mouse 5" }, { "WheelUp", "Mouse wheel up" }, { "WheelDown", "Mouse wheel down" }, { "LCtrl", "Left Ctrl" }, { "RCtrl", "Right Ctrl" }, { "LShift", "Left Shift" },
         { "RShift", "Right Shift" }, { "LAlt", "Left Alt" }, { "RAlt", "Right Alt" }, { "Grave", "` (left of 1)" },
         { "CapsLock", "Caps Lock" }, { "PageUp", "Page Up" }, { "PageDown", "Page Down" } };
     std::string out;
@@ -622,6 +622,12 @@ bool kb_capture_event(App &a, const SDL_Event &e)
 {
     if (a.kbCapture < 0) return false;
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) { a.kbCapture = -1; return true; }   // B: stop
+    if (e.type == SDL_EVENT_MOUSE_WHEEL && a.kbCapture >= 0 && ImGui::GetTime() - a.kbCaptureAt >= 0.25 && e.wheel.y != 0) {
+        a.kbResult = e.wheel.y > 0 ? "WheelUp" : "WheelDown";   // the wheel's notches can be bound too (#115)
+        a.kbResultFor = a.kbCapture;
+        a.kbCapture = -1;
+        return true;
+    }
     if (e.type != SDL_EVENT_KEY_DOWN && e.type != SDL_EVENT_MOUSE_BUTTON_DOWN) return false;
     if (ImGui::GetTime() - a.kbCaptureAt < 0.25) return e.type == SDL_EVENT_KEY_DOWN;   // the click that started it
     const char *name = nullptr;
@@ -850,7 +856,7 @@ void tab_controls(App &a)
         ImGui::Checkbox("##mouseaim", &s.mouseAim);
         row_end();
         row_begin("Mouse sensitivity", "How far a mouse movement turns the aim (100% is the default).");
-        ImGui::SliderInt("##mousesens", &s.mouseSens, 10, 400, "%d%%");
+        ImGui::SliderInt("##mousesens", &s.mouseSens, 10, 1000, "%d%%");
         row_end();
         row_begin("Invert mouse up/down", "Reverses up and down for mouse aiming: moving the mouse forward aims down.");
         ImGui::Checkbox("##mouseinv", &s.mouseInvertY);

@@ -162,6 +162,9 @@ On each game's About tab:
 - Back up saves: a copy of that game's saves in a zip on your desktop.
   Restore saves puts one back; your current saves are zipped first
   ("... before restore ..." on the desktop), so nothing is lost.
+- The four Xbox games keep their saves together in "Xbox saves" beside the
+  launcher (one folder for a save sync tool such as RecompLauncher), each
+  under its own title ID, as on the console's hard disk.
 - Open logs: Athelas keeps one folder per play in its Logs folder (the log,
   the exit code and what it means, any crash report), the newest 15.
 - Clear shaders (Xbox ports): the saved shaders are set aside (renamed, not
@@ -236,7 +239,7 @@ adjustable damage for each side.
   (our own translations). The game's own text and voices stay English.
 - Settings: on the launcher's Two Towers page (or in TT-Xbox\settings.toml);
   the ones that take effect at once are also in the in-game menu (F10).
-  Its saves are in TT-Xbox\saves.
+  Its saves are in Xbox saves\E\UDATA\45410010.
 - The game's own files are only read, never changed.
 - Needs Windows 10 or 11 (64-bit) and a graphics card with DirectX 12 or
   Vulkan.
@@ -277,7 +280,7 @@ fixes for slowdowns and vanishing enemies at high frame rates.
 - Known issue: the picture is darker than the PC version because it keeps the
   Xbox's brightness curve: raise Brightness to about 1.2-1.3 to match.
 
-Its saves are in ROTK-Xbox\saves.
+Its saves are in Xbox saves\E\UDATA\4541003e.
 
 Reporting a problem: see REPORTING A PROBLEM below. The log is
 ROTK-Xbox\rotkx.log, and after a crash the newest .dmp in ROTK-Xbox\CrashDumps.
@@ -313,11 +316,13 @@ FOTR-Xbox folder and started from Athelas.
   and Button pictures: the hints and menus show Xbox, PlayStation, Nintendo,
   Steam Deck or Steam Controller buttons, or the keyboard's keys (Auto
   follows what you play with).
+- Invert camera (Controls tab), up/down and left/right, and Mouse camera:
+  the mouse turns the camera.
 - Needs Windows 10 or 11 (64-bit) and a graphics card with DirectX 12 or
   Vulkan.
 
 Settings: on the launcher's Fellowship of the Ring page (or in
-FOTR-Xbox\settings.toml). Its saves are in FOTR-Xbox\saves.
+FOTR-Xbox\settings.toml). Its saves are in Xbox saves\E\UDATA\56550004.
 
 Reporting a problem: see REPORTING A PROBLEM below. The log is
 FOTR-Xbox\fotrx.log, and after a crash the newest .dmp in FOTR-Xbox\CrashDumps.
@@ -353,7 +358,7 @@ still being polished: please report anything that goes wrong.
 - Achievements (see ACHIEVEMENTS).
 
 Settings: on the launcher's Third Age page (or in TA-Xbox\settings.toml).
-Its saves are in TA-Xbox\saves.
+Its saves are in Xbox saves\E\UDATA\4541005f.
 
 Reporting a problem: see REPORTING A PROBLEM below. The log is
 TA-Xbox\ta.log, and after a crash the newest .dmp in TA-Xbox\CrashDumps.
@@ -377,9 +382,11 @@ Keyboard and mouse work as well as a controller, as player 1 or player 2
   Esc                  Pause; in the menus, back
   Arrow keys           Menus
 In The Fellowship of the Ring the same keys press the same Xbox buttons (Left
-mouse / Enter is A, Attack; Left Ctrl is B, Crouch; and so on); the Controls
+mouse / Enter is A, Attack; Left Ctrl is B, Block; and so on); the Controls
 tab names each one's move. Each key can be changed on the launcher's Controls
-tab: click a move, then press the key or mouse button.
+tab: click a move, then press the key or mouse button (the mouse wheel's up
+and down can be chosen too). In The Fellowship the walk key walks, and the
+mouse turns the camera ("Mouse camera").
 
 Keys while playing:
   F10                  Settings menu (the game pauses)
@@ -391,7 +398,8 @@ Keys while playing:
   F7                   A pair of screenshots, with and without texture packs
 
 The mouse: hold the ranged attack (Left Shift) and move the mouse to aim
-("Mouse aiming", with a sensitivity setting). In the game's menus the mouse
+("Mouse aiming", with a sensitivity setting from 10 to 1000%; the same
+movement turns as far at any frame rate). In the game's menus the mouse
 wheel moves up and down, a left click chooses and a right click goes back
 ("Mouse in the menus"). Both are on the Controls tab.
 
@@ -458,7 +466,11 @@ The controller does nothing, or moves two players
 My saves are gone after updating
   Saves are kept beside the launcher (see YOUR SAVES, LOGS AND THE
   LAUNCHER'S WINDOW); earlier saves in a game's own folder are brought over
-  at the first Play. Use Back up saves before big changes.
+  at the first Play. Since 1.9.5 the four Xbox games share one folder,
+  "Xbox saves" beside the launcher, laid out like the console's hard disk;
+  each game's old saves folder is moved in by itself and renamed
+  "saves (moved to Xbox saves)" (kept, not deleted). Use Back up saves
+  before big changes.
 Anything else: REPORTING A PROBLEM below.
 
 
@@ -521,6 +533,11 @@ includes no game art: packs are made from your own copy.
   a replacement, the log says whether it is drawn from it. (Older dumps may also hold a copy of each font with the button pictures in
   it: that copy is never replaced; use the one without them.)
 The movie picture and the screen effects cannot be replaced.
+- Packs made by players: The Return of the King: Definitive Edition's HD
+  Remaster by The128ReBits, for both The Return of the King on PC (ROTK
+  Fix) and The Return of the King Xbox, in a compressed and an ultra
+  version: https://www.moddb.com/mods/the-return-of-the-king-definitive-edition-by-the128rebits/downloads
+  (put it in textures\replace).
 
 
 FSR, DLSS AND XESS (THE XBOX PORTS)
@@ -871,7 +888,7 @@ The launcher writes ROTKFix.ini in the game folder. You can also edit it in Note
   MuteInBackground       1 = no sound while another window is in front (default 0)
   BackgroundController   0 = controllers only reach the game while its window is in front (default 1)
 
-[Keyboard]  Keyboard and mouse (Xbox version; on PC the game's own keyboard controls are used)
+[Keyboard]  Keyboard and mouse (Xbox version, up to Athelas 1.5: read once into the port's own settings since; on PC the game's own keyboard controls are used)
   Enabled                1 = play with the keyboard and mouse as well as a controller (default 1)
   Player                 Which player the keyboard plays as in co-op: 1 or 2 (default 1)
   MouseAim               1 = while the ranged attack is held, moving the mouse aims (default 1)

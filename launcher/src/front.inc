@@ -812,9 +812,16 @@ static void front_play(App &a, int li)
 }
 
 // A game's desktop shortcut (--play <key>): that game started as from its box; not found: the front screen says so
-void shortcut_play(App &a, const std::string &key)
+void shortcut_play(App &a, const std::string &key, const std::string &copyUtf8)
 {
     GameKind k = key == "fotr" ? GK_FOTR_XBOX : key == "ta" ? GK_TA_XBOX : key == "tt" ? GK_TT_XBOX : key == "rotk-xbox" ? GK_ROTK_XBOX : GK_ROTK_PC;
+    // a copy named on the command line (RecompLauncher's --game=): that one, when it is in the library (review, 29 Nov)
+    if (!copyUtf8.empty()) {
+        wchar_t w[MAX_PATH * 2];
+        std::string want = MultiByteToWideChar(CP_UTF8, 0, copyUtf8.c_str(), -1, w, MAX_PATH * 2) ? ansi_path(w) : std::string();
+        for (size_t i = 0; i < a.lib.size() && !want.empty(); i++)
+            if (a.lib[i].kind == k && !_stricmp(a.lib[i].path.c_str(), want.c_str())) { front_play(a, (int)i); return; }
+    }
     for (size_t i = 0; i < a.lib.size(); i++)
         if (a.lib[i].kind == k) { front_play(a, (int)i); return; }
     set_message(a, std::string(game_kind_name(k)) + " isn't added to Athelas any more - add it again, then make a new shortcut.", true);

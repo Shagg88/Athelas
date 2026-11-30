@@ -221,6 +221,25 @@ bool restore_folder(const std::string &zipPath, const std::string &dir, const st
         }
         if (--usable <= 0) { mz_zip_reader_end(&z); err = "The backup has no saves in it."; return false; }
     }
+    // a backup from before the shared Xbox saves (#117) holds the game's whole hard disk (E/UDATA/<title ID>/...); the
+    // folder restored into is now the game's own title folder, so those paths lose their E/UDATA/<title ID>/ and the
+    // rest of that disk (caches) is left out
+    bool whole_disk = false;
+    for (mz_uint i = 0; i < n && !whole_disk; i++) {
+        mz_zip_archive_file_stat st;
+        if (mz_zip_reader_file_stat(&z, i, &st) && !_strnicmp(st.m_filename, "E/UDATA/", 8)) whole_disk = true;
+    }
+    if (whole_disk) {   // an old backup with nothing for this game's title folder: stop before anything is set aside
+        std::string leaf = dir.substr(dir.find_last_of('\\') + 1), want = "E/UDATA/" + leaf + "/";
+        bool any = false;
+        for (mz_uint i = 0; i < n && !any; i++) {
+            mz_zip_archive_file_stat st;
+            if (mz_zip_reader_file_stat(&z, i, &st) && !mz_zip_reader_is_file_a_directory(&z, i) &&
+                !_strnicmp(st.m_filename, want.c_str(), want.size()))
+                any = true;
+        }
+        if (!any) { mz_zip_reader_end(&z); err = "The backup has no saves of " + game + " in it."; return false; }
+    }
     // 1. the saves there now, zipped beside the backup
     if (folder_has_files(dir)) {
         int k = 0;
@@ -229,7 +248,20 @@ bool restore_folder(const std::string &zipPath, const std::string &dir, const st
         before = b;
     }
     // 2. the folder set aside, 3. the backup unpacked
-    std::string aside = dir + ".old-" + now_stamp(true);
+    // set aside out of the console-shaped tree when restoring into Xbox saves\E\UDATA\<title> (a sync tool copies
+    // that tree): beside E, in "Set aside" (review, 28 Nov)
+    std::string aside = dir + ".old-" + now_stamp(true), failed = dir + ".failed-" + now_stamp(true);
+    {
+        size_t at = 0;
+        std::string low = dir;
+        for (char &ch : low) ch = (char)tolower((unsigned char)ch);
+        if ((at = low.rfind("\\e\\udata\\")) != std::string::npos) {
+            std::string root = dir.substr(0, at) + "\\Set aside", leaf = dir.substr(dir.find_last_of('\\') + 1);
+            SHCreateDirectoryExA(NULL, root.c_str(), NULL);
+            aside = root + "\\" + leaf + ".old-" + now_stamp(true);
+            failed = root + "\\" + leaf + ".failed-" + now_stamp(true);
+        }
+    }
     bool moved = GetFileAttributesA(dir.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (moved && !MoveFileA(dir.c_str(), aside.c_str())) {
         mz_zip_reader_end(&z);
@@ -242,6 +274,15 @@ bool restore_folder(const std::string &zipPath, const std::string &dir, const st
         mz_zip_archive_file_stat st;
         if (!mz_zip_reader_file_stat(&z, i, &st)) { ok = false; break; }
         std::string rel = st.m_filename;
+        if (whole_disk && _stricmp(st.m_filename, kMarker)) {
+            if (_strnicmp(rel.c_str(), "E/UDATA/", 8)) continue;   // not a save: a cache, another partition
+            size_t id_end = rel.find('/', 8);
+            if (id_end == std::string::npos || id_end + 1 >= rel.size()) continue;   // the title folder itself
+            // only this game's title folder (the one restored into): another title's saves are never merged in
+            std::string id = rel.substr(8, id_end - 8), leaf = dir.substr(dir.find_last_of('\\') + 1);
+            if (_stricmp(id.c_str(), leaf.c_str())) continue;
+            rel = rel.substr(id_end + 1);
+        }
         std::replace(rel.begin(), rel.end(), '/', '\\');
         std::string to = dir + "\\" + rel;
         if (mz_zip_reader_is_file_a_directory(&z, i)) { SHCreateDirectoryExA(NULL, to.c_str(), NULL); continue; }
@@ -252,7 +293,7 @@ bool restore_folder(const std::string &zipPath, const std::string &dir, const st
     }
     mz_zip_reader_end(&z);
     if (!ok) {   // put the old saves back
-        std::string bad = dir + ".failed-" + now_stamp(true);
+        std::string bad = failed;
         bool back = MoveFileA(dir.c_str(), bad.c_str()) && (!moved || MoveFileA(aside.c_str(), dir.c_str()));
         if (back) err += ". Your saves were left as they were.";
         else err += ". Your saves couldn't be put back by themselves: they are in " + (moved ? aside : std::string("(none)")) +
