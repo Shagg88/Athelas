@@ -70,7 +70,7 @@ cp launcher/build/Athelas.exe dist-files/README.txt dist-files/recomplauncher.js
 # What's new (GitHub #51): every release's notes, newest first, without their checksum lists, read by the launcher
 for f in $(ls docs/release-notes-*.md | sed 's/.*release-notes-//; s/\.md$//' | sort -t. -k1,1nr -k2,2nr -k3,3nr); do
     # (and without badges: a picture's link would show as raw text)
-    sed '/^## Checksum/,$d; /^\[!\[/d' "docs/release-notes-$f.md" | cat -s; printf '\n'
+    sed '/^## Checksum/,$d; /^\[!\[/d; /^<a href=.*<picture>/d' "docs/release-notes-$f.md" | cat -s; printf '\n'
 done > "$OUT/WHATS-NEW.txt"
 # the launcher's translations (lang\<code>.txt, read by Athelas.exe)
 mkdir -p "$OUT/lang"; cp launcher/lang/*.txt "$OUT/lang/"

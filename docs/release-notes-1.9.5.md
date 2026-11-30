@@ -1,5 +1,7 @@
 # Athelas 1.9.5
 
+<a href="https://recomplauncher.com/game/athelas"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 One saves folder for the four Xbox games, a round of fixes from GitHub reports, and better mouse and keyboard play
 in The Fellowship of the Ring.
 
@@ -20,7 +22,7 @@ Update with the launcher's **Update** button. Your settings, saves and achieveme
 - **Each Xbox game keeps its own cache** in Xbox saves\cache. It starts empty, so the first loads after updating can be
   a little slower once.
 
-- **Works with RecompLauncher** (#124). The release carries a recomplauncher.json, so RecompLauncher can install and
+- **Works with [RecompLauncher](https://recomplauncher.com/game/athelas)** (#124). The release carries a recomplauncher.json, so RecompLauncher can install and
   update Athelas, show each Xbox game as its own tile, take your disc image and back up your saves. Play there opens
   Athelas and starts the game through it, exactly as its own Play button does. Started by RecompLauncher, Athelas
   leaves updating to it; started any other way, nothing changes.

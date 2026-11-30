@@ -1,6 +1,6 @@
 # Athelas
 
-[![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/athelas)
+<a href="https://recomplauncher.com/game/athelas"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 A free, unofficial launcher for four Lord of the Rings games, so you can play your own copies on a modern PC from
 one place. (Athelas is kingsfoil, the healing herb.)
