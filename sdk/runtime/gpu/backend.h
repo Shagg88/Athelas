@@ -82,7 +82,7 @@ inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_wai
 inline std::atomic<uint64_t> g_perf_wait_kind_ns[6];  // read-back, resource, fence, flush, copy, next frame
 inline std::atomic<uint64_t> g_perf_sync_late{0}, g_perf_sync_block{0};  // read-backs the title waited for, by cause
 
-// F3: save the next frame, every draw and target, under diag::CaptureDir
+// \ (or M) in a test run (XBE_CAPTURE_DIR, capture.bat): save the next frame, every draw and target, under diag::CaptureDir
 inline std::atomic<bool> g_capture{false};
 // \ (the key above Enter): the next frame as shown, a PNG in app::ScreenshotDir
 inline std::atomic<bool> g_screenshot{false};
@@ -109,6 +109,9 @@ inline std::atomic<bool> g_movie{false};
 // kMovie43: a 4:3 picture, shown 4:3
 constexpr uint32_t kMovieFit = 0, kMovieWide = 1, kMovie43 = 2;
 inline std::atomic<uint32_t> g_movie_shape{kMovieFit};
+// frames the renderer has presented (both backends, on the thread that draws): for draw observers that count per frame
+// (g_draw_observer runs a frame or two behind the game's own Present when the render thread is on)
+inline std::atomic<uint32_t> g_backend_presents{0};
 // set by a game: where kMovieFit's window sits, its bottom edge as a share of the frame's height (0: centred). A
 // movie whose picture runs lower than a film's bars (a logo with a line of text at the bottom) keeps that line.
 inline std::atomic<float> g_movie_fit_bottom{0.0f};

@@ -490,6 +490,7 @@ private:
     std::unordered_set<uint64_t> dumped_;
     // a stage's sampler as Direct3D 12's StageSampler and EnsureStageSamplers make it (S5): clamp the draw's
     // coordinates all in 0..1; extra the console_textures mip bias; enlarge_smooth above 1.2 x 480 lines in a 3D draw
+    void FreeRetiredSamplers();
     VkSampler StageSampler(const State& s, int i, const TexInfo& info, const StageBind& sb, bool clamp, float extra,
                            bool enlarge_smooth);
     VkPipeline Pipeline(const PipeKey& k, VkShaderModule vs, VkShaderModule ps);
@@ -540,7 +541,11 @@ private:
     std::mutex late_lock_;                     // DeliverLate runs on the title's thread
     std::atomic<uint64_t> presents_seen_{0};  // presents_ for DeliverLate
     void FreeLate(Late& l);
-    uint32_t sampler_cap_ = 3000;        // draws' samplers at most: the device's limit, less some for the passes
+    uint32_t sampler_cap_ = 3000;        // draws' samplers kept at most: then made again (StageSampler)
+    uint32_t sampler_limit_ = 3936;      // the device's limit, less some for the passes: never more alive than this
+    // samplers made again (#127): the old ones, freed once the GPU is past serial retired_after_ (Cmd)
+    std::vector<VkSampler> retired_samplers_;
+    uint64_t retired_after_ = 0;
     void ReleaseOldTextures();
     // an image's memory from the allocator, bound to it; false when there is none
     bool AllocImage(VkImage image, VmaAllocation& alloc);
@@ -924,8 +929,10 @@ bool VkBackend::PickDevice() {
     LOGR("vulkan: %s, Vulkan %u.%u.%u, driver %08X", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
          VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion);
     // the driver's limits on separate memory allocations and samplers (S3: D2, D14)
-    sampler_cap_ = std::clamp<uint32_t>(p.limits.maxSamplerAllocationCount > 64 ? p.limits.maxSamplerAllocationCount - 64 : 64,
-                                        64, 3000);
+    // the cache is made again when it reaches sampler_cap_; the old samplers live on until the GPU is done with them,
+    // so the cap leaves a third of the limit for the new ones meanwhile (#127)
+    sampler_limit_ = p.limits.maxSamplerAllocationCount > 128 ? p.limits.maxSamplerAllocationCount - 64 : 64;
+    sampler_cap_ = std::clamp<uint32_t>(sampler_limit_ * 2 / 3, 32, 3000);
     LOGR("vulkan: limits: %u memory allocations, %u samplers (%u kept for draws)", p.limits.maxMemoryAllocationCount,
          p.limits.maxSamplerAllocationCount, sampler_cap_);
     return true;
@@ -1320,6 +1327,8 @@ void VkBackend::Destroy() {
         pipelines_.clear();
         for (auto& [key, sm] : samplers_) vkDestroySampler(device_, sm, nullptr);
         samplers_.clear();
+        for (VkSampler sm : retired_samplers_) vkDestroySampler(device_, sm, nullptr);
+        retired_samplers_.clear();
         for (auto& [key, tx] : textures_) {
             DestroyImage(tx.img);
             DestroyImage(tx.own);
@@ -1621,6 +1630,19 @@ void VkBackend::DeviceLost(const char* where, VkResult r) {
               L"the graphics driver may also help; the log has the details.");
 }
 
+// samplers made again (StageSampler, #127): the old ones freed once the GPU has finished every submit that may have
+// used them (the timeline's serial; without a timeline, once the queue is idle). Between recordings only.
+void VkBackend::FreeRetiredSamplers() {
+    if (retired_samplers_.empty() || recording_) return;
+    if (progress_) {
+        if (Done() < retired_after_) return;
+    } else if (vkQueueWaitIdle(queue_) != VK_SUCCESS) {
+        return;
+    }
+    for (VkSampler sm : retired_samplers_) vkDestroySampler(device_, sm, nullptr);
+    retired_samplers_.clear();
+}
+
 VkCommandBuffer VkBackend::Cmd() {
     if (lost_ || !device_) return VK_NULL_HANDLE;
     Frame& f = frames_[frame_];
@@ -1628,6 +1650,7 @@ VkCommandBuffer VkBackend::Cmd() {
     if (!WaitGpu(f.done, "frame slot")) return VK_NULL_HANDLE;
     vkResetCommandPool(device_, f.pool, 0);
     // the slot's last use is done: its ring, descriptor sets and retired images are free again
+    FreeRetiredSamplers();
     f.used = 0;
     ring_gen_++;
     if (!f.rings.empty()) {  // back to the first ring and pool (D11)
@@ -2804,8 +2827,13 @@ bool VkBackend::CreateDrawResources() {
         return Fail("the empty stage textures could not be made");
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.maxLod = VK_LOD_CLAMP_NONE;
+    // the stand-in when no more samplers can be made: filtered, so it looks soft rather than in blocks (#127)
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     r = vkCreateSampler(device_, &si, nullptr, &plain_sampler_);
     if (r != VK_SUCCESS) return Fail("vkCreateSampler", r);
+    si.magFilter = si.minFilter = VK_FILTER_NEAREST;  // the shadow stand-in as before
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     si.compareEnable = VK_TRUE;
     si.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     r = vkCreateSampler(device_, &si, nullptr, &compare_sampler_);
@@ -3388,7 +3416,9 @@ VkSampler VkBackend::StageSampler(const State& s, int i, const TexInfo& info, co
     si.addressModeV = VkAddress(clamp && t[kTssAddressV] == kTaddressWrap ? kTaddressClamp : t[kTssAddressV]);
     si.addressModeW = VkAddress(t[kTssAddressW]);
     // kept in the range every Vulkan driver takes (maxSamplerLodBias is at least 2, 15 or more on desktop cards)
-    si.mipLodBias = std::clamp(Bits(t[kTssMipLodBias]) + app::Get().lod_bias + (target ? 0.0f : extra), -15.0f, 15.0f);
+    // to 1/64 of a level (finer than the hardware keeps): a bias the game moves a little each frame (The Third Age's
+    // battle camera, #127) would otherwise make a new sampler every frame, more of them the higher the frame rate
+    si.mipLodBias = std::round(std::clamp(Bits(t[kTssMipLodBias]) + app::Get().lod_bias + (target ? 0.0f : extra), -15.0f, 15.0f) * 64.0f) / 64.0f;
     si.minLod = float(t[kTssMaxMipLevel]);
     si.maxLod = mip ? VK_LOD_CLAMP_NONE : si.minLod;
     // Vulkan's border is one of three colours: the nearest of transparent black, opaque black, opaque white
@@ -3452,8 +3482,19 @@ VkSampler VkBackend::StageSampler(const State& s, int i, const TexInfo& info, co
     auto it = samplers_.find(key);
     if (it != samplers_.end()) return it->second;
     VkSampler smp = VK_NULL_HANDLE;
-    if (samplers_.size() >= sampler_cap_ || vkCreateSampler(device_, &si, nullptr, &smp) != VK_SUCCESS) {
-        LOG_FIRST(2, "vulkan: sampler limit reached, a plain sampler is used");
+    // the cache full: made again (#127: it kept the samplers it had and gave every new one the plain sampler, so after
+    // a long play at a high frame rate the battle scenes' textures were read unfiltered, in blocks). The old samplers
+    // stay alive until the GPU is past this recording (FreeRetiredSamplers); the frame's sets that name them too.
+    if (samplers_.size() >= sampler_cap_ && retired_samplers_.empty()) {
+        LOG_FIRST(4, "vulkan: %zu samplers made: made again from here (the old ones freed when the GPU is done with them)",
+                  samplers_.size());
+        for (auto& [k, sm] : samplers_) retired_samplers_.push_back(sm);
+        samplers_.clear();
+        retired_after_ = serial_ + 1;  // the submit this recording goes in
+    }
+    if (samplers_.size() + retired_samplers_.size() >= sampler_limit_ ||
+        vkCreateSampler(device_, &si, nullptr, &smp) != VK_SUCCESS) {
+        LOG_FIRST(2, "vulkan: sampler limit reached, a plain (filtered) sampler is used");
         return info.shadow ? compare_sampler_ : plain_sampler_;
     }
     samplers_[key] = smp;
@@ -5890,6 +5931,7 @@ void VkBackend::Present(const Surface& front) {
         return;
     }
     presents_++;
+    g_backend_presents++;
     presents_seen_ = presents_;
     ReleaseOldTextures();
     if (t) ReadyRes(*t);  // an anti-aliased frame resolved before the screen pass reads it (S14)

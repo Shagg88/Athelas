@@ -408,6 +408,12 @@ void Library::Scan(const std::filesystem::path& dir, const std::string& skip) {
             it.disable_recursion_pending();
             continue;
         }
+        // a folder named with a dot first is left out: a pack turned off in the launcher (".off-<name>"), or one it is
+        // still unpacking (".new-<name>") or replacing (".old-<name>")
+        if (it->is_directory(ec) && it->path().filename().string().rfind('.', 0) == 0) {
+            it.disable_recursion_pending();
+            continue;
+        }
         if (!it->is_regular_file(ec)) continue;
         const auto& p = it->path();
         std::string ext = p.extension().string();

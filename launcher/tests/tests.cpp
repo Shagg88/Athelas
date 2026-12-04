@@ -3,12 +3,14 @@
 //   tests.exe <folder with test.7z and its expected files>
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include "../src/config.h"
 #include "../src/port.h"
 #include "../src/unpack7z.h"
 #include "../src/update.h"
+#include "../src/ta_import.h"
 
 void language_combo() {}   // main.cpp's (not linked here: it has the launcher's WinMain)
 
@@ -119,6 +121,75 @@ int main(int argc, char **argv)
     std::string cut = bytes.substr(0, bytes.size() / 2);
     CHECK(!unpack7z(cut, [&](const std::string &, bool, const void *, size_t) { return true; }, nullptr));
     CHECK(!unpack7z_file(w7 + L"\\no-such.7z", [&](const std::string &, bool, const void *, size_t) { return true; }, nullptr));
+
+
+    // ---- The Third Age: a PS2 save into an Xbox slot (#129)
+    {
+        auto put32 = [](std::string &b, size_t at, unsigned v) { for (int i = 0; i < 4; i++) b[at + i] = char((v >> (8 * i)) & 0xFF); };
+        auto block = [&](const char *place, unsigned secs, char fill) {
+            std::string b(k_taBlock, fill);   // as the real saves (#129): version 2, the block's size, the name at +8
+            memset(&b[0], 0, 48);
+            b[0] = 2; b[1] = char(0xD0); b[2] = char(0xDD);
+            memcpy(&b[8], place, strlen(place));
+            put32(b, 44, secs);
+            return b;
+        };
+        // a slot as the game makes it: size, signature, header (path, play time 1:02 as wide text), its block
+        std::string x(k_taXsvSize, '\0');
+        put32(x, 0, (unsigned)k_taXsvSize);
+        const char *path = "U:\\08495A2ECDD0\\";
+        memcpy(&x[0x40], path, strlen(path));
+        const char *t = "Play Time: 1:02:05";   // single-byte text at 0x28, as the game writes it
+        memcpy(&x[0x28], t, strlen(t));
+        std::string old = block("Save_loadpoint1_nm", 3725, 'o');
+        memcpy(&x[k_taXsvBlockAt], old.data(), k_taBlock);
+        std::vector<unsigned char> xv(x.begin(), x.end());
+        CHECK(!ta_xsv_signed(xv));
+        CHECK(ta_xsv_sign(xv) && ta_xsv_signed(xv));
+        std::string slot = dir + "\\tasaves\\08495A2ECDD0";
+        CreateDirectoryA((dir + "\\tasaves").c_str(), NULL);
+        CreateDirectoryA(slot.c_str(), NULL);
+        spit(slot + "\\game01.xsv", std::string(xv.begin(), xv.end()));
+        CreateDirectoryA((dir + "\\tasaves\\EMPTYSLOT").c_str(), NULL);   // no save in it: not listed
+        spit(dir + "\\tasaves\\BADSLOT0", "x");                             // a file, not a slot
+        CreateDirectoryA((dir + "\\tasaves\\BADSIGN").c_str(), NULL);
+        std::string bad(xv.begin(), xv.end()); bad[0x500] ^= 1;
+        spit(dir + "\\tasaves\\BADSIGN\\game01.xsv", bad);                 // changed after signing: not listed
+        auto slots = ta_slots(dir + "\\tasaves");
+        CHECK(slots.size() == 1 && slots[0].id == "08495A2ECDD0" && slots[0].place == "Save point 1" && slots[0].seconds == 3725);
+        CHECK(ta_play_time(3725) == "1:02" && ta_play_time(87909) == "24:25");
+        // a PS2 file: some bytes before (an export's own header), DAV, the size, a checksum, the block
+        std::string ps2 = std::string(100, 'p') + std::string("DAV\0", 4);
+        ps2 += std::string(8, '\0');
+        put32(ps2, 104, (unsigned)k_taBlock);
+        ps2 += block("Save_loadpoint52_nm", 87909, 'n');
+        // the save list's name, UTF-16 with its byte-order mark
+        std::string meta = "\xFF\xFE";
+        for (const char *c = "Name=Play Time: 1:02:05\r\n"; *c; c++) { meta += *c; meta += '\0'; }
+        spit(slot + "\\SaveMeta.xbx", meta);
+        spit(dir + "\\ps2save.psu", ps2);
+        std::vector<unsigned char> b;
+        std::string err;
+        CHECK(ta_ps2_block(dir + "\\ps2save.psu", b, err) && b.size() == k_taBlock && b[8] == 'S' && b[100] == 'n');
+        spit(dir + "\\notps2.bin", std::string(70000, 'z'));
+        CHECK(!ta_ps2_block(dir + "\\notps2.bin", b, err));
+        CHECK(ta_ps2_block(dir + "\\ps2save.psu", b, err));
+        bool shown = false;
+        CHECK(slots.size() == 1 && ta_import(slots[0], b, shown, err));
+        CHECK(shown);
+        std::string got = slurp(slot + "\\game01.xsv");
+        std::vector<unsigned char> gv(got.begin(), got.end());
+        CHECK(got.size() == k_taXsvSize && ta_xsv_signed(gv));
+        CHECK(got.compare(k_taXsvBlockAt, k_taBlock, std::string(b.begin(), b.end())) == 0);
+        CHECK(got.compare(0x40, strlen(path), path) == 0);                  // the slot's own header kept
+        CHECK(got.compare(0x28, 20, std::string("Play Time: 24:25:09\0", 20)) == 0);
+        std::string m2 = slurp(slot + "\\SaveMeta.xbx"), want = "\xFF\xFE";
+        for (const char *c = "Name=Play Time: 24:25:09\r\n"; *c; c++) { want += *c; want += '\0'; }
+        CHECK(m2 == want);
+        CHECK(GetFileAttributesA((slot + "\\game01.xsv.importing").c_str()) == INVALID_FILE_ATTRIBUTES);
+        auto again = ta_slots(dir + "\\tasaves");
+        CHECK(again.size() == 1 && again[0].place == "Save point 52" && again[0].seconds == 87909);
+    }
 
     printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;

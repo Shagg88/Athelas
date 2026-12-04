@@ -165,11 +165,16 @@ void Merge(int port, input::Pad& p) {
     const Bindings& b = Get();
     p.connected = true;  // the game sees a controller on the port, so the keys work without one plugged in
     HWND w = static_cast<HWND>(app::Window());
+    // a wheel notch is a tap of WheelUp or WheelDown, for moves bound to the wheel (#115), held for three reads so a
+    // game reading its pad less often than this runs (logic at 30, picture at 120) still sees it
+    static int wheel_up = 0, wheel_down = 0;
     if (!w || GetForegroundWindow() != w || app::OverlayOpen()) {
-        // the mouse's movement and wheel meanwhile (scrolling the F10 menu, another window) don't reach the game later
+        // the mouse's movement and wheel meanwhile (scrolling the F10 menu, another window) don't reach the game later,
+        // nor the rest of a notch begun before (it went on pressing for two reads after the F10 menu closed)
         g_mouse_dx = 0;
         g_mouse_dy = 0;
         g_wheel = 0;
+        wheel_up = wheel_down = 0;
         return;
     }
     bool mouse_ok = Over();
@@ -186,9 +191,7 @@ void Merge(int port, input::Pad& p) {
     int32_t wheel = raw / WHEEL_DELTA;   // whole notches; the rest waits for the next steps
     if (!mouse_ok) dx = dy = wheel = raw = 0;
     if (raw % WHEEL_DELTA) g_wheel += raw % WHEEL_DELTA;
-    // a notch is a tap of WheelUp or WheelDown, for moves bound to the wheel (#115), held for three reads so a game
-    // reading its pad less often than this runs (logic at 30, picture at 120) still sees it
-    static int wheel_up = 0, wheel_down = 0;
+    if (!mouse_ok) wheel_up = wheel_down = 0;   // the pointer off the window: no notch carries on
     if (wheel > 0) wheel_up = 3;
     if (wheel < 0) wheel_down = 3;
     if (wheel_up > 0) { latched[0] |= 1ull << 0x0E; wheel_up--; }

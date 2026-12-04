@@ -1,5 +1,9 @@
 // Athelas - the Xbox ports' pages (tt_*): their tabs, drawn from the settings each port lists.
 #include "app.h"
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
 
 static std::string cap_first(std::string s) { if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] -= 32; return s; }
 
@@ -1198,6 +1202,158 @@ static void tt_settings_on_tab(App &a, int tab)
     if (sec == "textures" && ImGui::Button("Open texture folder")) tt_open_textures();
 }
 
+// ---- texture packs (#121): the ones installed, turned on or off, removed; one installed from its .zip; and the known
+// packs for this game with their download page (ModDB gives no lasting download links, so the player downloads there
+// and picks the zip here: The128ReBits, 4 Dec). Only packs made from the Xbox games' own textures: no GameCube-based
+// packs (Shagg, 4 Dec)
+struct KnownPack { GameKind kind; const char *name, *author, *note, *url; };
+static const KnownPack kKnownPacks[] = {
+    {GK_ROTK_XBOX, "The Return of the King: HD Remaster", "The128ReBits",
+     "Environments, characters and effects rebuilt for 4K, about 98% of what you see. Compressed (most PCs) or Ultra "
+     "(4 GB of video memory or more).",
+     "https://www.moddb.com/mods/the-return-of-the-king-definitive-edition-by-the128rebits/downloads"},
+};
+
+static std::string pack_folder_name(const std::string &zip)
+{
+    std::string b = zip.substr(zip.find_last_of('\\') + 1);
+    if (b.size() > 4 && !_stricmp(b.c_str() + b.size() - 4, ".zip")) b.resize(b.size() - 4);
+    std::string r;
+    for (char c : b) r += (isalnum((unsigned char)c) || c == '-' || c == '_' || c == ' ') ? c : '_';
+    while (!r.empty() && (r.back() == ' ' || r.front() == ' ')) r.erase(r.back() == ' ' ? r.size() - 1 : 0, 1);
+    return r.empty() ? std::string("Pack") : r.substr(0, 60);
+}
+
+static bool recycle(const std::string &d)
+{
+    std::string from = d;
+    from.push_back('\0');
+    SHFILEOPSTRUCTA op;
+    memset(&op, 0, sizeof op);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_ALLOWUNDO;
+    return SHFileOperationA(&op) == 0 && !op.fAnyOperationsAborted;
+}
+
+static void tt_packs_section(App &a, const std::string &replace)
+{
+    // the install runs on its own thread (a pack can be gigabytes): its progress and result
+    static std::atomic<int> done{0}, total{0};
+    static std::atomic<bool> busy{false}, finished{false};
+    static std::string result, packName;
+    static bool resultBad = false;
+    static std::mutex m;
+    static std::string removing;
+    if (finished.exchange(false)) {
+        std::lock_guard<std::mutex> l(m);
+        set_message(a, result, resultBad);
+    }
+    bool gameOn = a.running != NULL || xbox_port_running();
+
+    section("Your texture packs");
+    std::vector<std::pair<std::string, bool>> packs;   // folder name as on disk, on
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((replace + "\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            std::string n = fd.cFileName;
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n == "." || n == "..") continue;
+            if (n.rfind(".off-", 0) == 0) packs.push_back({n, false});
+            else if (n[0] != '.') packs.push_back({n, true});
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    std::sort(packs.begin(), packs.end(), [](const auto &x, const auto &y) {
+        return _stricmp(x.first.c_str() + (x.second ? 0 : 5), y.first.c_str() + (y.second ? 0 : 5)) < 0;
+    });
+    if (packs.empty()) ImGui::TextDisabled("None yet. Install one from its .zip below.");
+    for (auto &p : packs) {
+        std::string shown = p.second ? p.first : p.first.substr(5);
+        bool on = p.second;
+        if (gameOn || busy) ImGui::BeginDisabled();
+        if (ImGui::Checkbox((shown + "##pack" + p.first).c_str(), &on)) {
+            std::string to = replace + "\\" + (on ? shown : ".off-" + shown);
+            if (!MoveFileA((replace + "\\" + p.first).c_str(), to.c_str()))
+                set_message(a, "\"" + shown + "\" couldn't be turned " + (on ? "on" : "off") + " (is the game running?).", true);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(("Remove##pack" + p.first).c_str())) {
+            removing = p.first;
+            ImGui::OpenPopup("Remove texture pack?");
+        }
+        if (gameOn || busy) ImGui::EndDisabled();
+    }
+    tip("Ticked packs are used the next time the game starts. Remove puts a pack in the Recycle Bin.");
+    if (ImGui::BeginPopupModal("Remove texture pack?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        std::string shown = removing.rfind(".off-", 0) == 0 ? removing.substr(5) : removing;
+        ImGui::Text("Put \"%s\" in the Recycle Bin?", shown.c_str());
+        if (ImGui::Button("Remove", ImVec2(S(150), 0))) {
+            if (!recycle(replace + "\\" + removing)) set_message(a, "\"" + shown + "\" couldn't be removed (is the game running?).", true);
+            else set_message(a, "\"" + shown + "\" is in the Recycle Bin.", false);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(S(150), 0)) || dialog_back()) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    ImGui::Spacing();
+    if (busy) {
+        int t = total.load(), d = done.load();
+        ImGui::Text("Installing \"%s\"...", packName.c_str());
+        ImGui::ProgressBar(t > 0 ? float(d) / float(t) : 0.0f, ImVec2(S(400), 0));
+    } else {
+        if (gameOn) ImGui::BeginDisabled();
+        if (ImGui::Button("Install a pack (.zip)...")) {
+            std::string f;
+            if (pick_file(f, L"Choose a texture pack's .zip", L"Zip files", L"*.zip")) {
+                packName = pack_folder_name(f);
+                busy = true;
+                done = 0;
+                total = 0;
+                std::thread([f, replace, name = packName]() {
+                    int n = 0;
+                    std::string err;
+                    bool ok = texture_zip_install(f, replace, name, n, err, &done, &total);
+                    // reinstalled while turned off: the old copy goes only once the new one is in (review of 1.9.6)
+                    std::string off = replace + "\\.off-" + name;
+                    if (ok && GetFileAttributesA(off.c_str()) != INVALID_FILE_ATTRIBUTES) recycle(off);
+                    {
+                        std::lock_guard<std::mutex> l(m);
+                        resultBad = !ok;
+                        result = ok ? "\"" + name + "\" is installed (" + std::to_string(n) + " pictures). It's used the "
+                                      "next time the game starts, with Use texture packs on."
+                                    : "\"" + name + "\" wasn't installed: " + err;
+                    }
+                    busy = false;
+                    finished = true;
+                }).detach();
+            }
+        }
+        if (gameOn) ImGui::EndDisabled();
+        tip("Unpacks a texture pack's .zip into its own folder. Packs in other formats (.7z, .rar): unpack them into the "
+            "replace folder yourself (Open folder above).");
+    }
+
+    bool any = false;
+    for (const KnownPack &k : kKnownPacks) any = any || k.kind == tp().kind;
+    if (!any) return;
+    section("Get texture packs");
+    for (const KnownPack &k : kKnownPacks) {
+        if (k.kind != tp().kind) continue;
+        ImGui::TextUnformatted(k.name);
+        ImGui::SameLine();
+        ImGui::TextDisabled("by %s", k.author);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s", k.note);
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button((std::string("Download page##") + k.name).c_str())) ShellExecuteA(NULL, "open", k.url, NULL, NULL, SW_SHOWNORMAL);
+        tip("Opens the pack's download page. Download the .zip there, then use Install a pack (.zip)... above.");
+        ImGui::Spacing();
+    }
+}
+
 // Mods: texture packs (the Xbox games' mods), on their own tab (Shagg, 6 Nov: About was too cluttered)
 static void tt_tab_mods(App &a)
 {
@@ -1225,6 +1381,7 @@ static void tt_tab_mods(App &a)
         row_begin("Textures folder", h.c_str());
         if (ImGui::Button("Open folder##tttex")) tt_open_textures();
         row_end();
+        if (prep) tt_packs_section(a, dir + "\\replace");
     }
 
 }
@@ -1252,6 +1409,35 @@ static void tt_about(App &a)
         SHCreateDirectoryExA(NULL, d.c_str(), NULL);
         ShellExecuteA(NULL, "open", d.c_str(), NULL, NULL, SW_SHOWNORMAL);
     }
+    // (a row of its own: the row above is full on a small window)
+    // one play with the safest settings, to tell a problem with the settings from one with the game (to-do 1.9.5)
+    bool canPlay = !a.running && !xbox_port_running();
+    if (!canPlay) ImGui::BeginDisabled();
+    if (ImGui::Button("Play with compatibility settings...")) ImGui::OpenPopup("Play with compatibility settings?");
+    if (!canPlay) ImGui::EndDisabled();
+    tip("One play with the safest settings, to see whether a problem comes from a setting. Your own settings aren't changed.");
+    ImGui::SetNextWindowSize(ImVec2(S(600), 0));
+    if (ImGui::BeginPopupModal("Play with compatibility settings?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::Text("Start %s once with the safest settings?", tp().game);
+        ImGui::TextUnformatted("The console's frame rate and look (4:3, no anti-aliasing or sharpening), and no frame generation, "
+                               "upscaler, HDR, colour look or texture packs. Everything else, the renderer too, stays as you "
+                               "have it.");
+        ImGui::TextUnformatted("Your own settings aren't changed: the next Play is as before. Changes made in the game's own "
+                               "menu during this play aren't kept. If the problem is gone this way, one of your settings "
+                               "causes it; Report a problem then sends the log of this play beside your own settings.");
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        if (ImGui::Button("Play", ImVec2(S(150), 0))) {
+            ImGui::CloseCurrentPopup();
+            if (a.running || xbox_port_running()) set_message(a, "Close the game first.", true);
+            else tt_play(a, g, true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(S(150), 0)) || dialog_back()) ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
+    }
     ImGui::SameLine();
     if (ImGui::Button("Reset to defaults...")) ImGui::OpenPopup("Reset to defaults?");
     if (ImGui::BeginPopupModal("Reset to defaults?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
@@ -1270,6 +1456,7 @@ static void tt_about(App &a)
         ImGui::EndPopup();
     }
     saves_section(a, tp().game, tt_saves_dir(), tt_data_dir() + "\\shadercache");
+    if (tp().kind == GK_TA_XBOX) ta_import_section(a);
     report_section(a);
     about_credits(a);
 }

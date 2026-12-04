@@ -54,7 +54,8 @@ REQUIREMENTS
   the launcher's About tab shows which one you have.
 - The Two Towers, The Return of the King, The Fellowship of the Ring and The
   Third Age (Xbox): your own US Xbox copy, and a graphics card with DirectX 12
-  or Vulkan (Graphics API on each game's Graphics tab).
+  (recommended) or Vulkan (Graphics API on each game's Graphics tab; Vulkan only
+  where Direct3D 12 doesn't work).
 - ROTK (PC) 3D sound and EAX need Microsoft's free "Visual C++ Redistributable
   (x86)", which most PCs already have from other games. Without it the game
   plays its original sound, and the launcher's sound setting says so.

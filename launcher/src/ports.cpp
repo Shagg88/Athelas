@@ -239,11 +239,49 @@ static int count_files(const std::string &dir, long long &bytes)
     return n;
 }
 
-// a save folder onto another disk (Xbox saves made a link to one): copied under another name, checked, then given
-// its name in one step; the old one stays in the renamed old folder (review, 28 Nov)
+// two files the same, byte for byte (the cross-disk copy's check, to-do 1.9.5: count and size alone passed a copy
+// with the same length and other contents)
+static bool same_bytes(const std::string &a, const std::string &b)
+{
+    FILE *x = fopen(a.c_str(), "rb"), *y = fopen(b.c_str(), "rb");
+    bool same = x && y;
+    static char p[16384], q[16384];
+    while (same) {
+        size_t n = fread(p, 1, sizeof p, x), m = fread(q, 1, sizeof q, y);
+        if (n != m || memcmp(p, q, n) || ferror(x) || ferror(y)) same = false;
+        else if (n < sizeof p) { same = feof(x) && feof(y); break; }
+    }
+    if (x) fclose(x);
+    if (y) fclose(y);
+    return same;
+}
+
+// every file under a, compared with the same path under b; false at the first one missing, different or unreadable
+static bool same_tree(const std::string &a, const std::string &b)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((a + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    bool same = true;
+    do {
+        std::string name = fd.cFileName;
+        if (name == "." || name == "..") continue;
+        std::string x = a + "\\" + name, y = b + "\\" + name;
+        same = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? same_tree(x, y) : same_bytes(x, y);
+    } while (same && FindNextFileA(h, &fd));
+    if (same && GetLastError() != ERROR_NO_MORE_FILES) same = false;   // the listing stopped early
+    FindClose(h);
+    return same;
+}
+
+// a save folder onto another disk (Xbox saves made a link to one): copied under another name, checked file by file
+// against the original, then given its name in one step; the old one stays in the renamed old folder
 static bool copy_folder_across(const std::string &from, const std::string &to)
 {
-    std::string tmp = to + ".copying";
+    // a name of its own per attempt, so two launchers never share a half-made copy
+    char suffix[48];
+    snprintf(suffix, sizeof suffix, ".copying-%lu-%llu", (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    std::string tmp = to + suffix;
     std::string f = from; f.push_back('\0');
     std::string t = tmp; t.push_back('\0');
     SHFILEOPSTRUCTA op; memset(&op, 0, sizeof op);
@@ -251,7 +289,8 @@ static bool copy_folder_across(const std::string &from, const std::string &to)
     op.fFlags = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI | FOF_SILENT;
     long long b1 = 0, b2 = 0;
     bool ok = SHFileOperationA(&op) == 0 && !op.fAnyOperationsAborted;
-    ok = ok && count_files(from, b1) == count_files(tmp, b2) && b1 == b2 && MoveFileA(tmp.c_str(), to.c_str());
+    ok = ok && count_files(from, b1) == count_files(tmp, b2) && b1 == b2 && same_tree(from, tmp) && same_tree(tmp, from) &&
+         MoveFileA(tmp.c_str(), to.c_str());
     if (!ok && GetFileAttributesA(tmp.c_str()) != INVALID_FILE_ATTRIBUTES) {
         std::string d = tmp; d.push_back('\0');
         SHFILEOPSTRUCTA del; memset(&del, 0, sizeof del);
@@ -268,12 +307,33 @@ static bool is_link(const std::string &p)
     return at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 
+// A folder listing that ends before its last entry (access denied, a read error) is a failure, never "done": the old
+// folder then stays under its name and is tried again, rather than being renamed with saves still unlisted in it
+// (to-do 1.9.5). A folder that isn't there is nothing to move.
+static void list_failed(MoveTally &n)
+{
+    DWORD e = GetLastError();
+    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return;
+    n.failed++;
+    n.err = e;
+}
+
+static void list_done(HANDLE h, MoveTally &n)
+{
+    DWORD e = GetLastError();
+    FindClose(h);
+    if (e != ERROR_NO_MORE_FILES) {
+        n.failed++;
+        n.err = e;
+    }
+}
+
 // every entry of from (a title's folder: its saves are folders, its title pictures files) moved into to in one step
 static void move_entries(const std::string &from, const std::string &to, MoveTally &n)
 {
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA((from + "\\*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) { list_failed(n); return; }
     SHCreateDirectoryExA(NULL, to.c_str(), NULL);
     do {
         std::string name = fd.cFileName;
@@ -288,7 +348,7 @@ static void move_entries(const std::string &from, const std::string &to, MoveTal
         n.failed++;
         n.err = e;
     } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    list_done(h, n);
 }
 
 static bool port_exe_running()   // any of the four ports' programs open (from an earlier launcher, a shortcut)
@@ -339,7 +399,7 @@ bool xbox_saves_move(int who, std::string &msg)
         std::string old = port_data_dir(p.dir, p.oldDir) + "\\saves";
         DWORD at = GetFileAttributesA(old.c_str());
         if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        if (is_link(old) || is_link(old + "\\E") || is_link(old + "\\E\\UDATA")) {   // a sync tool's: never emptied
+        if (is_link(old) || is_link(old + "\\E") || is_link(old + "\\E\\UDATA") || is_link(old + "\\E\\TDATA")) {   // a sync tool's: never emptied
             info += std::string(p.game) + "'s saves folder is a link, so it wasn't moved. Since 1.9.5 the Xbox games keep "
                     "their saves in " + xbox_saves_dir() + ": point the link there instead. ";
             continue;
@@ -349,7 +409,7 @@ bool xbox_saves_move(int who, std::string &msg)
             std::string from = old + "\\E\\" + part, to = xbox_saves_dir() + "\\E\\" + part;
             WIN32_FIND_DATAA fd;
             HANDLE h = FindFirstFileA((from + "\\*").c_str(), &fd);
-            if (h == INVALID_HANDLE_VALUE) continue;
+            if (h == INVALID_HANDLE_VALUE) { list_failed(n); continue; }
             do {   // each title's folder
                 std::string tid = fd.cFileName;
                 if (tid == "." || tid == "..") continue;
@@ -357,7 +417,7 @@ bool xbox_saves_move(int who, std::string &msg)
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { n.links++; continue; }
                 move_entries(from + "\\" + tid, to + "\\" + tid, n);
             } while (FindNextFileA(h, &fd));
-            FindClose(h);
+            list_done(h, n);
         }
         if (n.failed) {   // the rest stays; it is moved next time (a save is whole in one place or the other)
             char code[32];
@@ -389,10 +449,47 @@ bool xbox_saves_move(int who, std::string &msg)
     return ok;
 }
 
-void tt_play(App &a, const LibGame &g)
+// "Play with compatibility settings" (to-do 1.9.5): the player's settings with the safest choices for one play, in a
+// file of its own, so their own settings are never changed. The Original preset (the console's frame rate and look),
+// then no frame generation, upscaler, SMAA, HDR or colour look, and no texture packs. Only keys this game has, each
+// written as its kind is (a choice quoted, and only a choice the game offers); the renderer stays the player's.
+std::string tt_compat_settings_path() { return tt_data_dir() + "\\settings (compatibility).toml"; }
+
+static bool tt_write_compat(App &a)
+{
+    PortSettingsFile f = a.ttFile;
+    for (auto &ps : a.tt.settings) f.set(ps.section, ps.key, tt_val(a, ps));
+    auto put = [&](const char *sec, const char *key, const std::string &v) {   // v unquoted
+        const PortSetting *ps = tt_setting(a, sec, key);
+        if (!ps) return;
+        if (ps->type == "choice") {
+            bool offered = false;
+            for (auto &c : ps->choices) offered = offered || c == v;
+            if (offered) f.set(sec, key, "\"" + v + "\"");
+        } else f.set(sec, key, v);
+    };
+    for (auto &pr : a.tt.presets)
+        if (pr.name == "Original")
+            for (auto &kv : pr.values) {
+                size_t dot = kv.first.find('.');
+                if (dot != std::string::npos && tt_setting(a, kv.first.substr(0, dot).c_str(), kv.first.substr(dot + 1).c_str()))
+                    f.set(kv.first.substr(0, dot), kv.first.substr(dot + 1), kv.second);
+            }
+    put("graphics", "frame_generation", "off");
+    put("graphics", "upscaler", "0");
+    put("graphics", "smaa", "false");
+    put("graphics", "hdr", "false");
+    put("graphics", "colour_look", "original");
+    put("textures", "replace", "false");
+    put("textures", "dump", "false");
+    return settings_file_save(tt_compat_settings_path(), f);
+}
+
+void tt_play(App &a, const LibGame &g, bool compat)
 {
     if (update_busy()) { set_message(a, "Wait for the update to finish installing, then press Play.", true); return; }
     if (!tt_save(a)) return;
+    if (compat && !tt_write_compat(a)) { set_message(a, "Could not write " + tt_compat_settings_path(), true); return; }
     std::string tex = tt_data_dir() + "\\textures";
     SHCreateDirectoryExA(NULL, (tex + "\\replace").c_str(), NULL);
     // save games: kept with the launcher. While that folder has no saves yet, any the port has in its own folder
@@ -476,7 +573,7 @@ void tt_play(App &a, const LibGame &g)
     // a folder at the top of a drive ("E:\"): its closing backslash would escape the closing quote, so it is doubled
     std::string gp = g.path;
     if (!gp.empty() && gp.back() == '\\') gp += '\\';
-    std::string args = "--game \"" + gp + "\" --config \"" + tt_settings_path() + "\" --textures \"" + tex +
+    std::string args = "--game \"" + gp + "\" --config \"" + (compat ? tt_compat_settings_path() : tt_settings_path()) + "\" --textures \"" + tex +
                        "\" --log \"" + tt_log_path() + "\" --saves \"" + xbox_saves_dir() + "\" --shader-cache \"" + tt_data_dir() +
                        "\\shadercache\" --screenshots \"" + shots + "\" --no-dialogs --launcher";
     // The Return of the King: the PC version's folder, whose Data its Sharper text reads (beside its ROTKFix.ini)

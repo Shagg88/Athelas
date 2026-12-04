@@ -31,6 +31,7 @@ done
 $CXX $WARN -c src/report.cpp -o build/obj/report.o
 $CXX $WARN -c src/music.cpp -o build/obj/music.o
 $CXX $WARN -c src/userdata.cpp -o build/obj/userdata.o
+$CXX $WARN -c src/ta_import.cpp -o build/obj/ta_import.o
 $CXX $WARN -c src/i18n.cpp -o build/obj/i18n.o
 $CXX $WARN -c src/hwrec.cpp -o build/obj/hwrec.o
 $CXX $WARN -c src/builder.cpp -o build/obj/builder.o

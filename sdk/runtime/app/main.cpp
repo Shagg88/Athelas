@@ -174,10 +174,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (intptr_t result = 0; kGame.message && kGame.message(hwnd, msg, wp, lp, &result)) return result;
     switch (msg) {
         case WM_KEYDOWN:
-            // M: a frame capture and a thread dump, for testing only (XBE_CAPTURE_DIR set, capture.bat): a player who
-            // presses it by accident would otherwise find alarming "error:" lines in the log
-            if (wp == 'M' && !(lp & (1 << 30)) && !diag::CaptureDir().empty()) DumpThreads();
-            // \, the key above Enter on a US keyboard (VK_OEM_5): a screenshot, once a press
+            // \ (or M): a frame capture and a thread dump, for testing only (XBE_CAPTURE_DIR set, capture.bat): a player
+            // who presses it by accident would otherwise find alarming "error:" lines in the log
+            if ((wp == 'M' || wp == VK_OEM_5) && !(lp & (1 << 30)) && !diag::CaptureDir().empty()) DumpThreads();
+            // \, the key above Enter on a US keyboard (VK_OEM_5): a screenshot, once a press (in a test run with the
+            // capture above too, so one key gives both: Shagg, 3 Dec)
             if (wp == VK_OEM_5 && !(lp & (1 << 30))) gpu::g_screenshot = true;
             // F8: texture packs off and on, to compare; F7: a pair of screenshots, with and without them
             if (wp == VK_F8 && !(lp & (1 << 30))) {
@@ -358,7 +359,12 @@ bool FastForward() { return kernel::Speed() > 1; }
 namespace {
 std::atomic<bool> g_ff_on{false};        // fast forward turned on (F9 in toggle mode, or the controller's combination)
 std::atomic<uint32_t> g_game_speed{1};   // SetGameSpeed
+std::atomic<bool> g_game_speed_sound{false};   // SetGameSpeedSound
+std::atomic<bool> g_speed_mutes{false};        // Pace: the sound is off for the speed-up now
 }  // namespace
+
+void SetGameSpeedSound(bool keep) { g_game_speed_sound = keep; }
+bool SpeedMutes() { return g_speed_mutes.load(); }
 
 void ToggleFastForward() {
     bool on = !g_ff_on.load();
@@ -416,6 +422,9 @@ void Pace() {
         LOGR("fast forward: %ux (sound off while it runs)", times);
     }
     kernel::SetSpeed(times);
+    // the sound is off while sped up, unless only the game's own speed-up runs and the game keeps its sound
+    // (The Third Age's [gameplay] battle_sound, #129: the player would rather hear it, a little choppy)
+    g_speed_mutes = times > 1 && (!g_game_speed_sound.load() || (ff && !netplay::Active()));
     uint32_t cap = Get().fps_cap * times;
     auto now = clock::now();
     if (!cap) {

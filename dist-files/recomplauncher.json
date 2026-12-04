@@ -7,41 +7,41 @@
     {
       "id": "tt",
       "label": "Your copy of The Two Towers for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
-      "optional": true,
+      "role": "game",
       "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
       "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
     },
     {
       "id": "rotkxbox",
       "label": "Your copy of The Return of the King for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
-      "optional": true,
+      "role": "game",
       "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
       "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
     },
     {
       "id": "fotr",
       "label": "Your copy of The Fellowship of the Ring for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
-      "optional": true,
+      "role": "game",
       "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
       "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
     },
     {
       "id": "ta",
       "label": "Your copy of The Third Age for Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
-      "optional": true,
+      "role": "game",
       "formats": [{ "type": "file", "extensions": ["iso", "xiso"] }, { "type": "folder" }],
       "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
     }
   ],
   "start": { "program": ["Athelas.exe"], "args": [] },
   "games": [
-    { "id": "tt", "name": "The Two Towers", "args": ["--play", "tt", "--game={input:tt}"], "inputs": ["tt"],
+    { "id": "tt", "name": "The Lord of the Rings: The Two Towers", "args": ["--play", "tt", "--game={input:tt}"], "inputs": ["tt"],
       "saves": ["{install}/Xbox saves/E/UDATA/45410010"] },
-    { "id": "rotkxbox", "name": "The Return of the King (Xbox)", "args": ["--play", "rotk-xbox", "--game={input:rotkxbox}"], "inputs": ["rotkxbox"],
+    { "id": "rotkxbox", "name": "The Lord of the Rings: The Return of the King (Xbox)", "args": ["--play", "rotk-xbox", "--game={input:rotkxbox}"], "inputs": ["rotkxbox"],
       "saves": ["{install}/Xbox saves/E/UDATA/4541003e"] },
-    { "id": "fotr", "name": "The Fellowship of the Ring", "args": ["--play", "fotr", "--game={input:fotr}"], "inputs": ["fotr"],
+    { "id": "fotr", "name": "The Lord of the Rings: The Fellowship of the Ring", "args": ["--play", "fotr", "--game={input:fotr}"], "inputs": ["fotr"],
       "saves": ["{install}/Xbox saves/E/UDATA/56550004"] },
-    { "id": "ta", "name": "The Third Age", "args": ["--play", "ta", "--game={input:ta}"], "inputs": ["ta"],
+    { "id": "ta", "name": "The Lord of the Rings: The Third Age", "args": ["--play", "ta", "--game={input:ta}"], "inputs": ["ta"],
       "saves": ["{install}/Xbox saves/E/UDATA/4541005f"] }
   ],
   "saves": ["{install}/Xbox saves/E"],
@@ -50,6 +50,18 @@
     "allowed": false,
     "reason": "Athelas has its own colour looks and sharpening in each game's settings, and ReShade would load into Athelas' launcher rather than the games."
   },
-  "folders": { "logs": [{ "path": "{install}/Logs" }] },
+  "folders": {
+    "logs": [{ "path": "{install}/Logs" }],
+    "textures_tt": [{ "path": "{install}/TT-Xbox/textures/replace" }],
+    "textures_rotkxbox": [{ "path": "{install}/ROTK-Xbox/textures/replace" }],
+    "textures_fotr": [{ "path": "{install}/FOTR-Xbox/textures/replace" }],
+    "textures_ta": [{ "path": "{install}/TA-Xbox/textures/replace" }]
+  },
+  "actions": [
+    { "id": "textures_tt", "label": "Open The Two Towers Texture Packs Folder", "open": "textures_tt" },
+    { "id": "textures_rotkxbox", "label": "Open The Return of the King Texture Packs Folder", "open": "textures_rotkxbox" },
+    { "id": "textures_fotr", "label": "Open The Fellowship of the Ring Texture Packs Folder", "open": "textures_fotr" },
+    { "id": "textures_ta", "label": "Open The Third Age Texture Packs Folder", "open": "textures_ta" }
+  ],
   "exit_codes": { "0": "ok" }
 }

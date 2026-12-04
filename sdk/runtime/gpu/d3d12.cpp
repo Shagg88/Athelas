@@ -3139,8 +3139,10 @@ D3D12_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stage
     sd.AddressW = Address(t[kTssAddressW]);
     // texture sharpness: 0 as the game asks. Kept in the range Direct3D 12 takes: a game can ask past it, and a
     // sampler outside it is refused (upstream XboxXBE-Recomp 655fdcd)
-    sd.MipLODBias = std::clamp(Bits(t[kTssMipLodBias]) + app::Get().lod_bias + extra, D3D12_MIP_LOD_BIAS_MIN,
-                               D3D12_MIP_LOD_BIAS_MAX);
+    // to 1/64 of a level, as Vulkan (#127): a bias the game moves a little each frame made a sampler set a frame, so
+    // the heap filled and was written over from the start, under draws still to run
+    sd.MipLODBias = std::round(std::clamp(Bits(t[kTssMipLodBias]) + app::Get().lod_bias + extra, D3D12_MIP_LOD_BIAS_MIN,
+                                          D3D12_MIP_LOD_BIAS_MAX) * 64.0f) / 64.0f;
     sd.MinLOD = float(t[kTssMaxMipLevel]);
     sd.MaxLOD = mip ? D3D12_FLOAT32_MAX : sd.MinLOD;
     Color(t[kTssBorderColor], sd.BorderColor);
@@ -5149,6 +5151,7 @@ void D3D12Backend::Present(const Surface& front) {
     occ_.clear();
     mv_draws_ = mv_found_ = 0;
     presents_++;
+    g_backend_presents++;
     presents_seen_.store(presents_);
     frame_++;
     ReleaseOldTextures();

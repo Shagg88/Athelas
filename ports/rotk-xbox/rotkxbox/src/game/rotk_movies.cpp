@@ -104,10 +104,16 @@ std::mutex g_name_lock;
 // movie fades out over the level for half a second or so. Those frames, and what follows, are shown as the game,
 // not by the movie settings (cropped to the film's middle, held back by cutscene_audio_delay), so nothing on screen
 // jumps when the movie ends; the flag drops at once instead of a quarter second after the last movie frame.
+// Counted within one frame of the game's (GitHub #123): at 120 fps a film's frame is drawn only every fourth present
+// or so, and the few draws of the presents between added up past 48, so the flag dropped mid-film and the framing
+// jumped between the movie's and the game's.
 constexpr int kOtherDrawsMixed = 48;
 std::atomic<int> g_other_draws{0};
+std::atomic<uint32_t> g_count_frame{0};
 
 void WatchMovie(const gpu::State& s) {
+    uint32_t frame = gpu::g_backend_presents.load();   // the frame being drawn (this runs where the renderer draws)
+    if (g_count_frame.exchange(frame) != frame) g_other_draws = 0;   // a new frame: its own count
     gpu::TextureDesc d;
     bool movie = s.textures[2] && s.ps && gpu::Describe(s.textures[2], d) && d.width == 768 && d.height == 544 &&
                  d.linear && d.pitch;

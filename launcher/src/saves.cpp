@@ -1,5 +1,6 @@
 // Athelas - the Saves section: save backups, logs and shader caches.
 #include "app.h"
+#include "ta_import.h"
 
 std::string logs_dir() { return exe_dir() + "\\Logs"; }   // one folder per play (userdata.h)
 
@@ -108,6 +109,76 @@ void saves_section(App &a, const std::string &game, const std::string &saves, co
             std::string to, err;
             if (shaders_set_aside(shaders, to, err)) set_message(a, "Shaders cleared (set aside as " + to.substr(to.find_last_of('\\') + 1) + ").", false);
             else set_message(a, err, true);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(S(150), 0)) || dialog_back()) ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
+    }
+}
+
+// The Third Age: a save from the PS2 version into one of the game's own save slots (#129, ta_import.h). The slot is
+// replaced, so every save of the game is backed up to a zip first, as Restore saves does.
+void ta_import_section(App &a)
+{
+    static std::vector<unsigned char> block;
+    static std::vector<TaSlot> slots;
+    static std::string ps2Place;
+    static unsigned ps2Seconds = 0;
+    static int pick = 0;
+    bool busy = a.running != NULL || xbox_port_running();
+    if (busy) ImGui::BeginDisabled();
+    if (ImGui::Button("Import a PS2 save...")) {
+        std::string f, err;
+        if (pick_file(f, L"Choose a save of The Third Age from the PS2 (taken off the memory card)", L"All files", L"*.*")) {
+            if (!ta_ps2_block(f, block, err)) set_message(a, "The PS2 save wasn't imported: " + err + ".", true);
+            else {
+                ta_block_info(block.data(), ps2Place, ps2Seconds);
+                slots = ta_slots(tt_saves_dir());
+                pick = 0;
+                if (slots.empty())
+                    set_message(a, "Save once in The Third Age first (any slot): the PS2 save goes into a slot the game made.", true);
+                else ImGui::OpenPopup("Import PS2 save?");
+            }
+        }
+    }
+    if (busy) ImGui::EndDisabled();
+    tip("Brings a save from the PS2 version into one of your save slots here, to play on from where you were.\n"
+        "Take the save off the memory card first (with PCSX2's memory card tools, or as a .psu export).\n"
+        "The slot you pick is replaced, so make a save in the game to use for it. All your saves are backed up\n"
+        "to a zip first.");
+
+    ImGui::SetNextWindowSize(ImVec2(S(620), 0));
+    if (ImGui::BeginPopupModal("Import PS2 save?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::Text("PS2 save: %s, %s played.", ps2Place.c_str(), ta_play_time(ps2Seconds).c_str());
+        ImGui::TextUnformatted("Put it in place of this save:");
+        ImGui::PopTextWrapPos();
+        for (int i = 0; i < (int)slots.size(); i++) {
+            std::string l = slots[i].place + ", " + ta_play_time(slots[i].seconds) + " played##" + slots[i].id;
+            if (ImGui::RadioButton(l.c_str(), pick == i)) pick = i;
+        }
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(running_on_wine()
+            ? "That save is replaced. All your Third Age saves are backed up to a zip in the Backups folder beside Athelas first."
+            : "That save is replaced. All your Third Age saves are backed up to a zip on your desktop first.");
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        if (ImGui::Button("Import", ImVec2(S(150), 0))) {
+            std::string zip = backup_name(tp().game), err;
+            int n = 0;
+            bool timeShown = false;
+            if (a.running || xbox_port_running()) set_message(a, "Close the game first: the PS2 save wasn't imported.", true);
+            else if (pick < 0 || pick >= (int)slots.size()) set_message(a, "No save was picked.", true);
+            else if (!backup_folder(tt_saves_dir(), zip, n, err, tp().game))
+                set_message(a, "The PS2 save wasn't imported: your saves couldn't be backed up first (" + err + ").", true);
+            else if (!ta_import(slots[pick], block, timeShown, err))
+                set_message(a, "The PS2 save wasn't imported: " + err + ". Your saves are backed up in " +
+                               zip.substr(zip.find_last_of('\\') + 1) + ".", true);
+            else
+                set_message(a, "PS2 save imported (" + ps2Place + ", " + ta_play_time(ps2Seconds) + "). Your saves before are in " +
+                               zip.substr(zip.find_last_of('\\') + 1) + " in " + backup_place() + ".", false);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

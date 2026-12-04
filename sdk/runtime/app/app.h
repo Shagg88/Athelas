@@ -357,6 +357,9 @@ void ToggleFastForward();
 // a game's own speed-up for some of its scenes (The Third Age's [gameplay] battle_speed in its battles): 1 is off.
 // Pace runs the game at the larger of it and fast forward, never while paused; any thread
 void SetGameSpeed(uint32_t times);
+// the sound kept on during the game's own speed-up (SetGameSpeed), not during fast forward; off by default
+void SetGameSpeedSound(bool keep);
+bool SpeedMutes();  // the sound is off for a speed-up now (fast forward, or the game's own without SetGameSpeedSound)
 // the title's thread at Swap, while Paused: the guest's clocks stop, present shows the last picture again with the
 // menu over it, about 60 times a second, until the pause ends
 void Hold(const std::function<void()>& present);

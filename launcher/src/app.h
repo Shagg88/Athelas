@@ -273,6 +273,7 @@ void games_apply_pending(App &a);   // About: one line, the licences and launche
 std::string logs_dir();
 void saves_section(App &a, const std::string &game, const std::string &saves, const std::string &shaders, const std::string &gameDir = "",
                    const std::string &logGame = "");   // logGame: the name its play sessions are logged under, when not game
+void ta_import_section(App &a);   // The Third Age: a PS2 save into an Xbox save slot (#129, ta_import.h)
 
 // ports.cpp
 std::string port_data_dir(const char *dir, const char *oldDir);
@@ -298,7 +299,9 @@ std::string tt_val(const App &a, const PortSetting &ps);
 const PortSetting *tt_setting(const App &a, const char *sec, const char *key);
 void tt_load_settings(App &a);
 bool tt_save(App &a);
-void tt_play(App &a, const LibGame &g);
+// compat: one play with the compatibility settings (tt_compat_settings_path), the player's own left as they are
+void tt_play(App &a, const LibGame &g, bool compat = false);
+std::string tt_compat_settings_path();
 void port_finished(App &a, DWORD code);
 std::string rx_data_dir();
 

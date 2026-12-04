@@ -1,5 +1,5 @@
 @echo off
-rem Like capture.bat, with the threaded renderer. Runs the game with F3 frame captures enabled. Captures go to captures\ beside this file.
+rem Like capture.bat, with the threaded renderer. Runs the game with frame captures enabled: press \ (the key above Enter; M works too). Captures go to captures\ beside this file.
 set "XBE_CAPTURE_DIR=%~dp0captures"
 rem performance lines in the log once a second (for finding stalls)
 set XBE_PERF=1

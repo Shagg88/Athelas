@@ -384,8 +384,13 @@ std::string session_save(const std::string &logsDir, const Session &s, unsigned 
         FileTimeToSystemTime(&ft, &then);
         snprintf(start, sizeof start, "%04d-%02d-%02d %02d-%02d-%02d", then.wYear, then.wMonth, then.wDay, then.wHour, then.wMinute, then.wSecond);
     }
-    std::string dir = logsDir + "\\" + start + " " + safe_name(s.game);
-    SHCreateDirectoryExA(NULL, dir.c_str(), NULL);
+    // a folder of its own: two plays of one game started in the same second (a quick retry) shared one, and the
+    // second play's log replaced the first's (review of 1.9.5)
+    std::string base = logsDir + "\\" + start + " " + safe_name(s.game), dir = base;
+    for (int n = 2; !CreateDirectoryA(dir.c_str(), NULL) && n < 100; n++) {
+        if (GetLastError() != ERROR_ALREADY_EXISTS) { SHCreateDirectoryExA(NULL, dir.c_str(), NULL); break; }
+        dir = base + " (" + std::to_string(n) + ")";
+    }
     char code[16]; snprintf(code, sizeof code, "0x%08lX", exitCode);
     std::string t = "Game: " + s.game + "\r\nStarted: " + start + "\r\nEnded: " + now_stamp(true) +
                     "\r\nPlayed: " + std::to_string(secs / 60) + " min " + std::to_string(secs % 60) + " s" +
@@ -423,15 +428,24 @@ std::string session_save(const std::string &logsDir, const Session &s, unsigned 
 // doesn't open another game's newest log (audit, 19 Nov)
 std::string session_newest(const std::string &logsDir, const std::string &game)
 {
-    std::string best, want = game.empty() ? "" : " " + safe_name(game);
+    std::string best, bestKey, want = game.empty() ? "" : " " + safe_name(game);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA((logsDir + "\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return best;
     do {
         if (!is_session_dir(logsDir, fd)) continue;
         std::string n = fd.cFileName;
-        if (!want.empty() && (n.size() != 19 + want.size() || _stricmp(n.c_str() + 19, want.c_str()))) continue;
-        if (logsDir + "\\" + n > best) best = logsDir + "\\" + n;
+        // the game's name, or it with " (2)" and on after it (two plays started in the same second: session_save)
+        int again = 0;
+        if (!want.empty()) {
+            if (n.size() < 19 + want.size() || _strnicmp(n.c_str() + 19, want.c_str(), want.size())) continue;
+            std::string rest = n.substr(19 + want.size());
+            if (!rest.empty() && (sscanf(rest.c_str(), " (%d)", &again) != 1 || rest != " (" + std::to_string(again) + ")"))
+                continue;
+        }
+        // the newest start; within one second the highest number (" (10)" sorts before " (2)" as text)
+        std::string key = n.substr(0, 19) + (again ? std::string(1, char('0' + again / 10)) + char('0' + again % 10) : "00");
+        if (key > bestKey) { bestKey = key; best = logsDir + "\\" + n; }
     } while (FindNextFileA(h, &fd));
     FindClose(h);
     return best;
@@ -470,7 +484,10 @@ ModZip mod_zip_inspect(const std::string &zip)
     return r;
 }
 
-bool mod_zip_install(const std::string &zip, const std::string &modsDir, const std::string &name, bool code, int &files, std::string &err)
+// images: a texture pack (texture_zip_install): every .dds and .png, in the folders the zip has them in (a leading
+// textures/replace/ dropped: the pack goes in its own folder there already)
+static bool zip_install(const std::string &zip, const std::string &modsDir, const std::string &name, bool code, bool images,
+                        int &files, std::string &err, std::atomic<int> *done, std::atomic<int> *total)
 {
     files = 0;
     mz_zip_archive z; memset(&z, 0, sizeof z);
@@ -492,15 +509,24 @@ bool mod_zip_install(const std::string &zip, const std::string &modsDir, const s
     }
     SHCreateDirectoryExA(NULL, dest.c_str(), NULL);
     mz_uint n = mz_zip_reader_get_num_files(&z);
+    if (total) *total = int(n);
     bool ok = true;
     for (mz_uint i = 0; i < n && ok; i++) {
         mz_zip_archive_file_stat st;
+        if (done) *done = int(i);
         if (!mz_zip_reader_file_stat(&z, i, &st) || mz_zip_reader_is_file_a_directory(&z, i)) continue;
         std::string zn = st.m_filename;
         std::replace(zn.begin(), zn.end(), '\\', '/');
         if (!safe_rel(zn)) continue;
         std::string base = zn.substr(zn.find_last_of('/') + 1), l = lower_s(base), rel;
-        if (code) {   // the .dll files and their .ini, flat in the mods folder
+        if (images) {
+            bool img = l.size() > 4 && (l.compare(l.size() - 4, 4, ".dds") == 0 || l.compare(l.size() - 4, 4, ".png") == 0);
+            if (img) {
+                std::string lz = lower_s(zn);
+                size_t r = lz.rfind("textures/replace/");
+                rel = r == std::string::npos ? zn : zn.substr(r + 17);
+            } else if (l == "readme.txt" || l == "readme.md") rel = base;
+        } else if (code) {   // the .dll files and their .ini, flat in the mods folder
             if (l.size() > 4 && (l.compare(l.size() - 4, 4, ".dll") == 0 || l.compare(l.size() - 4, 4, ".ini") == 0)) rel = base;
         } else {
             size_t d = data_at(zn);
@@ -517,7 +543,8 @@ bool mod_zip_install(const std::string &zip, const std::string &modsDir, const s
         else files++;
     }
     mz_zip_reader_end(&z);
-    if (ok && !files) { err = "Nothing in the zip could be used."; ok = false; }
+    if (done) *done = int(n);
+    if (ok && !files) { err = images ? "The zip has no .dds or .png pictures in it." : "Nothing in the zip could be used."; ok = false; }
     if (code) return ok;
     if (!ok) { remove_tree(dest, false); return false; }   // (the earlier version, if any, untouched)
     // the swap: the earlier version aside, the new one in, then the earlier one to the Recycle Bin (so none of its
@@ -540,4 +567,16 @@ bool mod_zip_install(const std::string &zip, const std::string &modsDir, const s
     }
     if (had) remove_tree(old, true);
     return true;
+}
+
+bool mod_zip_install(const std::string &zip, const std::string &modsDir, const std::string &name, bool code, int &files, std::string &err)
+{
+    return zip_install(zip, modsDir, name, code, false, files, err, nullptr, nullptr);
+}
+
+bool texture_zip_install(const std::string &zip, const std::string &replaceDir, const std::string &name, int &files,
+                         std::string &err, std::atomic<int> *done, std::atomic<int> *total)
+{
+    SHCreateDirectoryExA(NULL, replaceDir.c_str(), NULL);
+    return zip_install(zip, replaceDir, name, false, true, files, err, done, total);
 }

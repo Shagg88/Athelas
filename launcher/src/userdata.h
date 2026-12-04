@@ -1,6 +1,7 @@
 // Athelas - the player's own files: save backups and restores, the Xbox ports' shader caches, one log folder per play
 // (as COGBox does it, Oct 2026). Paths are Windows (ANSI) paths, like the rest of the launcher.
 #pragma once
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -50,5 +51,9 @@ std::string session_newest(const std::string &logsDir, const std::string &game =
 // mod's .dll/.ini files to modsDir itself. Only plain relative paths are taken from the zip.
 struct ModZip { bool data = false, code = false; std::vector<std::string> dlls; std::string error; };
 ModZip mod_zip_inspect(const std::string &zip);
+// a texture pack's zip into replaceDir\name (the Xbox games' textures\replace): its .dds and .png pictures, swapped in
+// only once all are there. done / total (may be null): the zip's entries so far, for a progress bar
+bool texture_zip_install(const std::string &zip, const std::string &replaceDir, const std::string &name, int &files,
+                         std::string &err, std::atomic<int> *done, std::atomic<int> *total);
 bool mod_zip_install(const std::string &zip, const std::string &modsDir, const std::string &name, bool code,
                      int &files, std::string &err);

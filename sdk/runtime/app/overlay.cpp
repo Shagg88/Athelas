@@ -321,7 +321,7 @@ bool OverlayOpen() { return g_open.load(); }
 // partner sees "Waiting for player ..." meanwhile
 bool Paused() { return g_open.load() || (Get().pause_unfocused && !g_focus.load() && !netplay::Active()); }
 bool Held() { return g_held.load(); }
-bool Muted() { return g_held.load() || FastForward() || (Get().mute_unfocused && !g_focus.load()); }
+bool Muted() { return g_held.load() || SpeedMutes() || (Get().mute_unfocused && !g_focus.load()); }
 
 bool Focused() { return g_focus.load(); }
 

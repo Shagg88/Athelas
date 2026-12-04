@@ -173,8 +173,8 @@ void UpdatePads() {
 
 void Init() {
     // XInput takes the Xbox pads (with it on, SDL's WGI leaves them to it, so none is listed twice): WGI alone missed
-    // an Xbox 360 wireless controller (#18). WGI takes the other pads, reading the triggers apart, and HIDAPI
-    // PlayStation and Switch pads. Reads come from the guest's threads, so SDL's own thread takes the device notices.
+    // an Xbox 360 wireless controller (#18). HIDAPI takes PlayStation and Switch pads, DirectInput other HID pads
+    // (below), and WGI what is left. Reads come from the guest's threads, so SDL's own thread takes the device notices.
     SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     bool wine = false;
@@ -195,8 +195,11 @@ void Init() {
     SDL_SetHint(SDL_HINT_JOYSTICK_WGI, wine ? "0" : "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
     SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "1");
-    // Windows: DirectInput off (XInput and WGI have every pad)
-    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, wine ? "1" : "0");
+    // DirectInput on, on Windows too (#131): a pad in its DirectInput mode (an STK-7024X switched from X to D) is a
+    // plain HID controller that neither XInput nor WGI gives as a gamepad, so the game had no controller while the
+    // launcher, with SDL's defaults, had it. No pad is listed twice: SDL asks DirectInput before WGI and WGI leaves a
+    // pad another driver has; DirectInput leaves XInput pads to XInput and HIDAPI's (PlayStation, Switch) to HIDAPI.
+    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         LOGE("input: SDL failed to start, no controllers: %s", SDL_GetError());
         return;

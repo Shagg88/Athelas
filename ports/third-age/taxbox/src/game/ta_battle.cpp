@@ -27,6 +27,7 @@
 
 namespace ta {
 uint32_t g_battle_speed = 1;  // [gameplay] battle_speed: 1 (the game's own pace), 2, 3 or 4
+bool g_battle_sound = false;  // [gameplay] battle_sound: the sound kept on while sped up (#129)
 bool InMenus();               // ta_state.cpp: the front end
 }
 
@@ -114,6 +115,7 @@ void BattleTick() {
         else if (g_all_down && now - g_all_down >= kLastBlowMs) SetInBattle(false, "every enemy hit is down");
         else if (now - g_last >= kQuietMs) SetInBattle(false, "no blow for 30 s");
     }
+    app::SetGameSpeedSound(g_battle_sound);
     app::SetGameSpeed(g_active.load() ? g_battle_speed : 1);
 }
 }  // namespace ta
