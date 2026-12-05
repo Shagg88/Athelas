@@ -450,6 +450,8 @@ private:
         TextureDesc d;
         uint32_t levels = 1, host_w = 0, host_h = 0;
         uint64_t sig = 0, frame = 0, palette = 0;
+        uint64_t seen_epoch = 0, whole_until = 0;  // locked or changed after its first upload: hashed whole for a while (#122)
+        bool whole_last = false;  // its signature was made whole
         // a texture pack's file drawn in its place (TexturePack): its view, owned by pack_cache_ or by own below
         VkImageView repl = VK_NULL_HANDLE;
         uint32_t repl_w = 0, repl_h = 0, repl_levels = 1;
@@ -3191,7 +3193,17 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         uint32_t total = TotalSize(d);
         const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
         bool font_cache = (d.format == 0x19 || d.format == 0x1F) && total <= (1u << 20);
-        uint64_t sig = (font_cache ? Hash(p, total, total) : MemSig(d.data, total)) ^ DirtyEpoch(d.data) ^ pal_hash;
+        // a texture the CPU changes is hashed whole too, up to 4 MB (as the Direct3D 12 renderer, #122)
+        uint64_t epoch = DirtyEpoch(d.data);
+        // locked again after its first upload: for the next 2 seconds or so every byte is compared
+        if (same && tx.sig && epoch != tx.seen_epoch) tx.whole_until = presents_ + 240;
+        tx.seen_epoch = epoch;
+        bool whole = font_cache || (presents_ < tx.whole_until && total <= (4u << 20));
+        uint64_t sig = (whole ? Hash(p, total, total) ^ 0x5A17ull : MemSig(d.data, total)) ^ epoch ^ pal_hash;
+        // and a change the sample caught keeps it compared whole as well (the rest of the writes follow); not a
+        // change of the way it's compared alone
+        if (same && tx.sig && sig != tx.sig && whole == tx.whole_last && !font_cache) tx.whole_until = presents_ + 240;
+        tx.whole_last = whole;
         if (sig != tx.sig || !same) {
             tx.sig = UploadTexture(tx, p, pal_va ? colours : nullptr) ? sig : 0;  // a failed one is tried again
         }
@@ -3474,6 +3486,9 @@ VkSampler VkBackend::StageSampler(const State& s, int i, const TexInfo& info, co
         si.maxAnisotropy = 0;
         si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         si.maxLod = si.minLod;  // (minLod may be the stage's max mip level: never above maxLod)
+        // outside the map reads as the map cleared (depth 1), as Direct3D 12 (#104)
+        si.addressModeU = si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     }
     // Above the console's 480 lines, textures a 3D draw reads unfiltered would be enlarged into blocks the console
     // never showed (Direct3D 12's EnsureStageSamplers): "linear when shrunk, point when enlarged" is enlarged linearly

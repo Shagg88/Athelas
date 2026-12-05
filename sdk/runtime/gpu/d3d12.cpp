@@ -311,6 +311,8 @@ struct Tex {
     uint64_t sig = 0;
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
+    uint64_t seen_epoch = 0, whole_until = 0;  // locked or changed after its first upload: hashed whole for a while (#122)
+    bool whole_last = false;  // its signature was made whole
     uint8_t flags = 0;  // Extension::Decoded's
     // a texture pack's file drawn in its place (TexturePack), shared by every texture with the same contents
     ComPtr<ID3D12Resource> repl;
@@ -3085,7 +3087,19 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
         // draws letters into with the CPU, a few bytes at a time, which the sampled signature missed (The Third Age's
         // menus: every word on a 512 x 512 LIN_A8 page, written after its first upload, so no text showed)
         bool font_cache = (d.format == 0x19 || d.format == 0x1F) && total <= (1u << 20);
-        uint64_t sig = (font_cache ? Hash(p, total, total) : SigCounted(d.data, total)) ^ DirtyEpoch(d.data) ^ palette.hash;
+        // a texture the CPU changes (locked, or seen to change after its first upload) is hashed whole too, up to 4 MB:
+        // the sampled signature missed text the game writes into its pictures a few letters at a time after the lock
+        // (The Fellowship of the Ring's quest journal: its 512 x 512 pages kept old text and tick boxes, #122)
+        uint64_t epoch = DirtyEpoch(d.data);
+        // locked again after its first upload: for the next 2 seconds or so every byte is compared
+        if (same && tx.sig && epoch != tx.seen_epoch) tx.whole_until = presents_ + 240;
+        tx.seen_epoch = epoch;
+        bool whole = font_cache || (presents_ < tx.whole_until && total <= (4u << 20));
+        uint64_t sig = (whole ? Hash(p, total, total) ^ 0x5A17ull : SigCounted(d.data, total)) ^ epoch ^ palette.hash;
+        // and a change the sample caught keeps it compared whole as well (the rest of the writes follow); not a
+        // change of the way it's compared alone
+        if (same && tx.sig && sig != tx.sig && whole == tx.whole_last && !font_cache) tx.whole_until = presents_ + 240;
+        tx.whole_last = whole;
         g_perf.sig += PerfMs(perf_t);
         if (sig != tx.sig || !same) {
             PerfScope perf_up{g_perf.texup};
@@ -3210,6 +3224,11 @@ D3D12_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stage
                                          : D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
         sd.ComparisonFunc = D3D12_COMPARISON_FUNC(swap[Cmp(s.rs[kRsShadowFunc]) - 1] + 1);
         sd.MaxAnisotropy = 0;
+        // outside the map reads as the map cleared (depth 1: nothing casts a shadow there), whatever its address mode
+        // and border: The Fellowship of the Ring's shadow pass drew the edge of its light's map as a see-through grey
+        // rectangle across doors and walls (GitHub #104)
+        sd.AddressU = sd.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 1.0f;
     }
     return sd;
 }

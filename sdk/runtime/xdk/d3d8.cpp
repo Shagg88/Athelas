@@ -1470,7 +1470,29 @@ namespace d3d {
 void (*g_guest_draw)(const gpu::State& s) = nullptr;  // d3d8.h
 }  // namespace d3d
 uint64_t g_last_draw_gen = ~0ull;
+// testing (XBE_HIDE_DRAWS="B00625D1,830E9380"): draws whose vertex shader handle or first texture is in the list
+// are left out, to find which draw a stray shape on screen is (GitHub #104)
+static bool HiddenDraw() {
+    static const std::vector<uint32_t> hide = [] {
+        std::vector<uint32_t> v;
+        if (const char* e = std::getenv("XBE_HIDE_DRAWS"))
+            for (const char* p = e; *p;) {
+                char* end = nullptr;
+                unsigned long x = std::strtoul(p, &end, 16);
+                if (end == p) break;
+                v.push_back(uint32_t(x));
+                p = *end ? end + 1 : end;
+            }
+        return v;
+    }();
+    if (hide.empty()) return false;
+    uint32_t t0 = g_state.textures[0] ? mem::VirtualFromPhysical(R32(g_state.textures[0] + 4)) : 0;
+    for (uint32_t h : hide)
+        if (h == g_state.vs_handle || (t0 && h == t0)) return true;
+    return false;
+}
 void BackendDraw(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    if (HiddenDraw()) return;
     if (d3d::g_guest_draw) d3d::g_guest_draw(g_state);
     core::t_draw_thread = true;  // both ways: the threaded renderer sends only draw data while the count stands still
     if (RenderThread()) {
