@@ -38,6 +38,14 @@ bool Probe();  // gpu/vk_probe.cpp
 // is set; the first few of each kind, plus every one between XBE_VTX_LOG_START and XBE_VTX_LOG_END seconds
 // (at most 600 lines)
 static bool VtxLog(std::atomic<int>& first, int n) {
+    // the snapshot's frames (\ pressed): every one, up to 400 lines a snapshot
+    static std::atomic<int> snap_lines{0};
+    static int snap_seen = 0;
+    if (int f = gpu::g_snapshot_frames.load(); f > 0) {
+        if (f == 3 && snap_seen != 3) snap_lines = 0;   // a new snapshot (main.cpp sets 3)
+        snap_seen = f;
+        return snap_lines.fetch_add(1) < 400;
+    }
     if (diag::CaptureDir().empty()) return false;
     static const double s = std::getenv("XBE_VTX_LOG_START") ? std::atof(std::getenv("XBE_VTX_LOG_START")) : -1;
     static const double e = std::getenv("XBE_VTX_LOG_END") ? std::atof(std::getenv("XBE_VTX_LOG_END")) : -1;
@@ -844,6 +852,10 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     } after_swap;
     DeviceLock lock;
     g_presents++;
+    gpu::NoteFrame();  // the snapshot's frame times
+    // the snapshot's full logging ends after its frames (app main.cpp Snapshot put the level up)
+    if (int f = gpu::g_snapshot_frames.load(); f > 0 && gpu::g_snapshot_frames.compare_exchange_strong(f, f - 1) && f == 1)
+        app::SnapshotDone();
     // the kept display is shown until the title presents its own
     kernel::SetSavedDataAddress(0);
     // the ramp an inlined SetGammaRamp left for the vertical blank that shows this swap
@@ -1505,7 +1517,7 @@ void DrawUp(uint32_t prim, uint32_t count, const void* vertices, uint32_t stride
         return;
     }
     SyncDeferred();
-    if (!diag::CaptureDir().empty()) {  // testing only: vertices drawn from memory, which frame captures don't show
+    if (!diag::CaptureDir().empty() || gpu::g_snapshot_frames.load() > 0) {  // testing, and the snapshot: vertices drawn from memory, which frame captures don't show
         const float* f = static_cast<const float*>(vertices);
         uint32_t nf = std::min<uint32_t>(stride / 4, 10);
         std::string s;
@@ -1596,7 +1608,7 @@ void EndPrimitive() {
     for (uint32_t v = 0; v < count; v++)
         for (uint32_t s = 0; s < 16; s++)
             if (g_im_mask >> s & 1) packed.insert(packed.end(), &g_im_vertices[v * 64 + s * 4], &g_im_vertices[v * 64 + s * 4] + 4);
-    if (!diag::CaptureDir().empty()) {  // testing only: the immediate mode vertices, which frame captures don't show
+    if (!diag::CaptureDir().empty() || gpu::g_snapshot_frames.load() > 0) {  // testing, and the snapshot: the immediate mode vertices
         if (static std::atomic<int> n3{0}; VtxLog(n3, 48)) LOGR("d3d: immediate prim %u count %u handle %X mask %X | v0 %s | v1 %s | v2 %s", prim, count, handle,
                   g_im_mask, ImVertex(0).c_str(), ImVertex(1 < count ? 1 : 0).c_str(), ImVertex(2 < count ? 2 : 0).c_str());
     }

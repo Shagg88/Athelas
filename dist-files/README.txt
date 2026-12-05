@@ -205,7 +205,11 @@ under the data mods in the list.
 
 WHILE PLAYING
 -------------
-  \  or Print Screen   Screenshot (saved to the Screenshots folder)
+  \                    Snapshot for a bug report: the screenshot and everything
+                       needed to look into a problem, in ROTKFix\captures.
+                       Press it the moment you see a problem, then use Report
+                       a problem in Athelas. The game pauses for a moment.
+  Print Screen         Screenshot (saved to the Screenshots folder)
   [                    Sharpening on/off, to compare
   ]                    Next colour look
 
@@ -391,7 +395,11 @@ mouse turns the camera ("Mouse camera").
 
 Keys while playing:
   F10                  Settings menu (the game pauses)
-  \                    Screenshot (saved to the Screenshots folder)
+  \                    Snapshot for a bug report: the screenshot (also in the
+                       Screenshots folder) and everything needed to look into a
+                       problem, in the captures folder beside the game's log.
+                       Press it the moment you see a problem, then use Report
+                       a problem in Athelas. The game pauses for a moment.
   F1                   Hide or show the HUD
   [                    Sharpening off/on
   ]                    Next colour look

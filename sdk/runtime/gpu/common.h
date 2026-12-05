@@ -101,6 +101,7 @@ const std::string& SmaaSource();
 // F3 frame captures, both backends: on with XBE_CAPTURE_DIR; XBE_CAPTURE_EVERY etc. take them without a key; the
 // targets and textures written as 32-bit top-down BMPs (px: BGRA rows)
 bool CaptureOn();
+std::filesystem::path NewCaptureDir();   // and keeps only the newest few without XBE_CAPTURE_DIR
 bool AutoCaptureDue();
 void WriteCaptureBmp(const std::filesystem::path& file, uint32_t w, uint32_t h, const std::vector<uint8_t>& px);
 

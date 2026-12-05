@@ -31,6 +31,8 @@
 #include "gpu/backend.h"
 #include "image_symbols.h"
 #include "kernel/kernel.h"
+#include "kernel/memory.h"
+#include "xbe/xbe.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -78,14 +80,194 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-void DumpThreads() {
-    gpu::g_capture = true;
-    for (auto& t : kernel::Threads())
-        if (t->ctx) {
-            LOGI("thread %X", t->id);
-            kernel::LogGuestStack(*t->ctx, 32);
-        }
+// \ (and M in a test run): the snapshot (Shagg, 5 Dec: "proper logging diagnostics and capture on the \ key"). The
+// screenshot (the key handler), a frame capture (every draw, its targets and textures, under the log folder's
+// captures\, gpu NewCaptureDir) and a block in the log of where the game is: the time into the run, the frame rate,
+// the window and the main settings, the last files the game opened (its level or menu), and each game thread's place
+// in the game's code. Plain lines, not errors: a player pressing it by accident finds nothing alarming. Report a
+// problem sends the log and the newest capture's draw list and picture with it.
+}  // namespace (the snapshot is shared with the overlay and d3d8.cpp)
+
+}  // namespace app
+namespace kernel {
+extern const xbe::Image* g_image;
 }
+namespace dsound {
+void LogSnapshot();
+}
+namespace app {
+
+// the console's memory for the snapshot: "ATHMEM1" then each run as its address, its size and its bytes. game:
+// the game's own variables (its writable sections) and every thread's stack (small, and none of the game's
+// pictures or sounds, so Report a problem can send it); full: all of it, to look into on this PC only
+static void WriteMemory(const std::filesystem::path& file, bool full) {
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    auto add = [&](uint32_t va, uint32_t size) {
+        if (!size) return;
+        if (!runs.empty() && runs.back().first + runs.back().second == va) runs.back().second += size;
+        else runs.push_back({va, size});
+    };
+    std::vector<std::pair<uint32_t, uint32_t>> stacks;   // taken first: the thread list's own lock before the memory's
+    if (!full)
+        for (auto& t : kernel::Threads())
+            if (t->stack_top && t->stack_size) stacks.push_back({t->stack_top - t->stack_size, t->stack_size});
+    // the memory lock held throughout, so nothing is freed while it is read (the game waits: a stutter)
+    mem::Lock();
+    if (full) {
+        for (uint32_t pg = 0; pg < (mem::kContiguousBase >> 12); pg++)
+            if (mem::IsCommitted(pg << 12)) add(pg << 12, 0x1000);
+        add(mem::kContiguousBase, mem::kMappedPhysical);
+    } else {
+        if (kernel::g_image)
+            for (const auto& sec : kernel::g_image->sections)
+                if ((sec.flags & xbe::kWritable) && !(sec.flags & xbe::kExecutable)) add(sec.va, (sec.vsize + 0xFFF) & ~0xFFFu);
+        for (auto& [va, size] : stacks) add(va, size);
+    }
+    // copied while the lock is held (a memory copy: a moment), written to disk after it
+    std::vector<uint8_t> out;
+    uint8_t* base = mem::Base();
+    uint64_t bytes = 0;
+    try {
+        static const char hdr[8] = "ATHMEM1";
+        out.insert(out.end(), hdr, hdr + 8);
+        for (auto& [va, size] : runs) {
+            bool ok = true;   // every page there (a section or stack that isn't is left out)
+            for (uint32_t o = 0; o < size && ok; o += 0x1000) ok = mem::IsCommitted(va + o);
+            if (!ok) continue;
+            size_t at = out.size();
+            out.resize(at + 8 + size);
+            std::memcpy(&out[at], &va, 4);
+            std::memcpy(&out[at + 4], &size, 4);
+            std::memcpy(&out[at + 8], base + va, size);
+            bytes += size;
+        }
+    } catch (const std::bad_alloc&) {
+        mem::Unlock();
+        LOGR("  memory: %s not saved (not enough memory to copy it)", file.filename().string().c_str());
+        return;
+    }
+    mem::Unlock();
+    FILE* f = _wfopen(file.c_str(), L"wb");
+    if (!f) return;
+    fwrite(out.data(), 1, out.size(), f);
+    fclose(f);
+    LOGR("  memory: %s, %.1f MB in %zu parts", file.filename().string().c_str(), double(bytes) / 1048576.0, runs.size());
+}
+
+std::atomic<int64_t> g_snapshot_ms{0};   // GetTickCount64 of the last one: the overlay's note, and at most one a second
+
+std::atomic<int> g_snapshot_level{-1};   // the log level before the snapshot raised it
+
+void Snapshot() {
+    int64_t now = int64_t(GetTickCount64());
+    if (now - g_snapshot_ms.load() < 1000) return;   // a held or doubled key: one snapshot
+    g_snapshot_ms = now;
+    // the folder, now: its settings and dump beside the frame the renderer saves into it (gpu NewCaptureDir)
+    {   // a snapshot whose frame never came (a hung game) leaves its folder: not used again
+        std::lock_guard<std::mutex> l(gpu::g_snapshot_m);
+        gpu::g_snapshot_dir.clear();
+        gpu::g_snapshot_recent_dir.clear();
+    }
+    std::filesystem::path dir = gpu::NewCaptureDir();
+    {
+        std::lock_guard<std::mutex> l(gpu::g_snapshot_m);
+        gpu::g_snapshot_dir = dir;
+    }
+    std::error_code ec;
+    std::filesystem::copy_file(SettingsFile(), dir / "settings.toml", std::filesystem::copy_options::overwrite_existing, ec);
+    {
+        std::lock_guard<std::mutex> l(gpu::g_snapshot_m);
+        gpu::g_snapshot_recent_dir = dir;   // the last 10 seconds' small pictures, saved by the renderer
+    }
+    // the program's threads and handles (not its memory: a few MB), as a crash leaves, for a hang or a host-side fault
+    // written by a second copy of this program from outside (--snapshot-dump): a dump written from inside a running
+    // game can hang it, when a thread it stops holds a lock the dump needs (review of 1.9.7)
+    {
+        wchar_t exe[MAX_PATH * 2];
+        DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+        if (n && n < std::size(exe)) {
+            std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --snapshot-dump " + std::to_wstring(GetCurrentProcessId()) + L" \"" +
+                               (dir / "snapshot.dmp").wstring() + L"\"";
+            STARTUPINFOW si{sizeof(si)};
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+    }
+    // the next frames logged in full (every file opened, the vertices drawn from memory), then the level back
+    int was = -1;
+    if (g_snapshot_level.compare_exchange_strong(was, logx::GetLevel())) logx::SetLevel(2);
+    gpu::g_snapshot_frames = 3;
+    gpu::g_capture = true;
+    const Settings& s = Get();
+    static int n = 0;
+    LOGR("==== snapshot %d (\\ pressed) ====", ++n);
+    LOGR("  %s; frame %u, %.0f fps (cap %u), speed %ux", kGame.version, gpu::g_backend_presents.load(),
+         double(gpu::g_backend_fps.load()), s.fps_cap, kernel::Speed());
+    RECT rc{};
+    if (g_hwnd) GetClientRect(g_hwnd, &rc);
+    LOGR("  window %ldx%ld; renderer %s, render %u%%, widescreen %s, upscaler %u, frame generation %u, vsync %s%s",
+         rc.right - rc.left, rc.bottom - rc.top, s.renderer ? "Vulkan" : "Direct3D 12", s.render_percent,
+         s.widescreen ? "on" : "off", s.upscaler, s.frame_generation, s.vsync ? "on" : "off",
+         gpu::g_movie ? "; a movie is playing" : "");
+    auto files = kernel::RecentFiles();
+    LOGR("  the last %zu files the game opened (oldest first):", files.size());
+    for (auto& f : files) LOGR("    %s", f.c_str());
+    kernel::LogThreadStacks(32);
+    // the frame times of the last seconds (speed, stutter and pacing reports: #99, #58, #91): a summary here, each
+    // frame in frame times.csv
+    {
+        std::vector<float> ft = gpu::RecentFrameTimes();
+        // the last 10 seconds of them
+        size_t from = ft.size();
+        double back = 0;
+        while (from > 0 && back < 10000.0) back += ft[--from];
+        std::vector<float> last(ft.begin() + long(from), ft.end());
+        if (!last.empty()) {
+            std::vector<float> sorted = last;
+            std::sort(sorted.begin(), sorted.end());
+            double avg = back / double(last.size());
+            float worst1 = sorted[std::min(sorted.size() - 1, size_t(double(sorted.size()) * 0.99))];
+            int hitches = 0;
+            for (float x : last) hitches += x > avg * 2 && x > 20.0f;
+            LOGR("  frame times, last %.1f s: %zu frames, average %.2f ms (%.0f fps), fastest %.2f, slowest %.2f, 1%% slowest "
+                 "over %.2f ms, %d hitches (over twice the average)",
+                 back / 1000.0, last.size(), avg, avg > 0 ? 1000.0 / avg : 0.0, double(sorted.front()),
+                 double(sorted.back()), double(worst1), hitches);
+        }
+        if (FILE* f = _wfopen((dir / "frame times.csv").c_str(), L"w")) {
+            fprintf(f, "frame,ms\n");
+            for (size_t i = 0; i < ft.size(); i++) fprintf(f, "%zu,%.3f\n", i, double(ft[i]));
+            fclose(f);
+        }
+    }
+    input::LogSnapshot();
+    dsound::LogSnapshot();
+    WriteMemory(dir / "memory (game).bin", false);
+    WriteMemory(dir / "memory (full).bin", true);
+    // the full memory (tens of MB) is kept in the newest two snapshots only
+    {
+        std::vector<std::filesystem::path> olds;
+        for (auto& e : std::filesystem::directory_iterator(dir.parent_path(), ec))
+            if (e.is_directory(ec) && std::filesystem::exists(e.path() / "memory (full).bin", ec)) olds.push_back(e.path());
+        std::sort(olds.begin(), olds.end());
+        for (size_t i = 0; i + 2 < olds.size(); i++) std::filesystem::remove(olds[i] / "memory (full).bin", ec);
+    }
+    LOGR("  saved to %s (with the frame capture, the last 10 seconds' pictures, frame times, the settings, the game's "
+         "memory and a dump of the program's threads)", dir.string().c_str());
+    LOGR("==== snapshot %d: the next frames are logged in full ====", n);
+    logx::Flush();
+}
+
+void SnapshotDone() {
+    int was = g_snapshot_level.exchange(-1);
+    if (was >= 0) logx::SetLevel(was);
+    LOGR("==== snapshot: full logging off again ====");
+}
+
+namespace {
 
 // window thread only
 // the highest refresh rate the screen offers for a size, 0 when it has none
@@ -174,12 +356,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (intptr_t result = 0; kGame.message && kGame.message(hwnd, msg, wp, lp, &result)) return result;
     switch (msg) {
         case WM_KEYDOWN:
-            // \ (or M): a frame capture and a thread dump, for testing only (XBE_CAPTURE_DIR set, capture.bat): a player
-            // who presses it by accident would otherwise find alarming "error:" lines in the log
-            if ((wp == 'M' || wp == VK_OEM_5) && !(lp & (1 << 30)) && !diag::CaptureDir().empty()) DumpThreads();
-            // \, the key above Enter on a US keyboard (VK_OEM_5): a screenshot, once a press (in a test run with the
-            // capture above too, so one key gives both: Shagg, 3 Dec)
-            if (wp == VK_OEM_5 && !(lp & (1 << 30))) gpu::g_screenshot = true;
+            // \, the key above Enter on a US keyboard (VK_OEM_5): a screenshot and the snapshot (above), once a press;
+            // M too in a test run (XBE_CAPTURE_DIR set, capture.bat)
+            if (wp == VK_OEM_5 && !(lp & (1 << 30))) {
+                gpu::g_screenshot = true;
+                Snapshot();
+            }
+            if (wp == 'M' && !(lp & (1 << 30)) && !diag::CaptureDir().empty()) Snapshot();
             // F8: texture packs off and on, to compare; F7: a pair of screenshots, with and without them
             if (wp == VK_F8 && !(lp & (1 << 30))) {
                 bool off = !gpu::g_pack_off;
@@ -501,6 +684,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 #ifdef XBE_PGO_GEN
     PgoStart();
 #endif
+    // \ (app Snapshot): this program started again to write the running game's dump from outside it, then gone
+    {
+        int argc = 0;
+        if (LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+            if (argc == 4 && !wcscmp(av[1], L"--snapshot-dump")) {
+                DWORD pid = DWORD(wcstoul(av[2], nullptr, 10));
+                HANDLE p = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, pid);
+                HANDLE f = CreateFileW(av[3], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                BOOL ok = p && f != INVALID_HANDLE_VALUE &&
+                          MiniDumpWriteDump(p, pid, f,
+                                            MINIDUMP_TYPE(MiniDumpWithHandleData | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
+                                            nullptr, nullptr, nullptr);
+                if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+                if (p) CloseHandle(p);
+                LocalFree(av);
+                return ok ? 0 : 1;
+            }
+            LocalFree(av);
+        }
+    }
     // a launcher's questions, answered before anything else starts
     if (app::Args().version) {
         Print(std::string(app::kGame.version) + "\n");

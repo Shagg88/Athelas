@@ -7,6 +7,7 @@
 #include <map>
 
 #include "app/app.h"
+#include <mutex>
 #include "kernel/disc.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
@@ -25,6 +26,25 @@ static std::atomic<int> g_opens_logged{0};
 namespace fs = std::filesystem;
 
 namespace kernel {
+
+// the last files the game opened, for the snapshot (\ pressed, app main.cpp): where the game is (a level's files, a
+// menu's), in every game alike
+static std::mutex g_recent_m;
+static std::vector<std::string> g_recent;   // a ring of kRecent
+static size_t g_recent_next = 0;
+constexpr size_t kRecent = 24;
+static void NoteRecent(const std::string& name) {
+    std::lock_guard<std::mutex> l(g_recent_m);
+    if (g_recent.size() < kRecent) g_recent.push_back(name);
+    else g_recent[g_recent_next] = name;
+    g_recent_next = (g_recent_next + 1) % kRecent;
+}
+std::vector<std::string> RecentFiles() {
+    std::lock_guard<std::mutex> l(g_recent_m);
+    std::vector<std::string> out;
+    for (size_t i = 0; i < g_recent.size(); i++) out.push_back(g_recent[(g_recent_next + i) % g_recent.size()]);
+    return out;   // oldest first
+}
 
 namespace {
 
@@ -357,6 +377,7 @@ uint32_t OpenInMemory(FileData data, const std::string& name, uint32_t handle_ou
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, 1);
     LogOpen("open %s (from memory, %zu bytes)", name.c_str(), f->mem->size());
+    NoteRecent(name);
     if (app::kGame.file_opened) app::kGame.file_opened(name.c_str());
     return kSuccess;
 }
@@ -385,6 +406,7 @@ uint32_t OpenOnDisc(const Disc::Entry* e, const std::string& name, uint32_t hand
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, 1);
     LogOpen("open %s", name.c_str());
+    NoteRecent(name);
     if (app::kGame.file_opened) app::kGame.file_opened(name.c_str());
     return kSuccess;
 }
@@ -524,6 +546,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, info);
     LogOpen("open %s", name.c_str());
+    NoteRecent(name);
     if (app::kGame.file_opened) app::kGame.file_opened(name.c_str());
     return kSuccess;
 }

@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <atomic>
 #include <string>
+#include <deque>
+#include <vector>
+#include <filesystem>
 #include <mutex>
 #include <cstdint>
 #include <memory>
@@ -112,6 +115,18 @@ inline std::atomic<uint32_t> g_movie_shape{kMovieFit};
 // frames the renderer has presented (both backends, on the thread that draws): for draw observers that count per frame
 // (g_draw_observer runs a frame or two behind the game's own Present when the render thread is on)
 inline std::atomic<uint32_t> g_backend_presents{0};
+// the frames presented a second, as the renderer last counted them (half a second at a time): for the snapshot
+inline std::atomic<float> g_backend_fps{0.0f};
+// the snapshot (\ pressed, app main.cpp): the game frames still to log in full (each game Present counts one down,
+// d3d8.cpp), and where its capture goes (set before g_capture; the renderer takes it, or makes its own folder)
+inline std::atomic<int> g_snapshot_frames{0};
+std::filesystem::path NewCaptureDir();   // common.cpp
+// each game frame's time (d3d8 Swap calls NoteFrame), the last 4096 kept for the snapshot (\): milliseconds, oldest first
+void NoteFrame();
+std::vector<float> RecentFrameTimes();
+inline std::mutex g_snapshot_m;
+inline std::filesystem::path g_snapshot_dir;
+inline std::filesystem::path g_snapshot_recent_dir;   // \: the last seconds' pictures go here (backends take it)
 // set by a game: where kMovieFit's window sits, its bottom edge as a share of the frame's height (0: centred). A
 // movie whose picture runs lower than a film's bars (a logo with a line of text at the bottom) keeps that line.
 inline std::atomic<float> g_movie_fit_bottom{0.0f};

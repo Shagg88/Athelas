@@ -70,6 +70,9 @@ void    RF_SimulateKeyPress(int dik);
 void    RF_RegisterHotkey(int dik);
 void    mods_load(void);   /* rotkfix.c: once, from RF_Direct3DCreate8 */
 
+/* snap.c: the backslash key snapshot */
+void    snap_note_file(const char *name);   /* each file the game opens */
+
 /* achieve.c */
 void    achieve_load_settings(const char *ini);
 void    achieve_start(void);                 /* DllMain: the list, the saved state, the progress and Discord threads */

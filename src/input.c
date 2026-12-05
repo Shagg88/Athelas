@@ -1767,3 +1767,38 @@ void input_patch_rumble(void)
     }
     if (ok) logf_("gamepad: vibration connected (strength %d%%)", g_rumblePct);
 }
+
+/* the snapshot (\, snap.c): the controllers SDL lists, which player each plays as, what each reads now, and the
+ * settings that change them (#131, #18, #15, #77) */
+void input_log_snapshot(void)
+{
+    logf_("  controllers: ROTK Fix Gamepad %s, second controller %s, hide real controllers %s, deadzone %d%%, trigger %d%%; "
+          "DirectInput made %d time(s), keyboard %s%s",
+          g_padEnabled ? "on" : "off", g_secondPad ? "on" : "off", g_hideReal ? "on" : "off", g_deadzonePct, g_triggerPct,
+          g_wrapCount, g_kbd ? "read by the game" : "not read yet", g_onWine ? "; under Wine/Proton" : "");
+    if (g_sdlState <= 0) { logf_("    SDL not running (%d)", g_sdlState); return; }
+    int count = 0;
+    SDL_JoystickID *ids = p_SDL_GetGamepads(&count);
+    for (int i = 0; ids && i < count; i++) {
+        const char *path = p_SDL_GetGamepadPathForID ? p_SDL_GetGamepadPathForID(ids[i]) : NULL;
+        int player = -1;
+        for (int k = 0; k < MAX_PADS; k++)
+            if (g_pads[k] && p_SDL_GetGamepadID(g_pads[k]) == ids[i]) player = k;
+        logf_("    %04X:%04X %s: %s", p_SDL_GetGamepadVendorForID ? p_SDL_GetGamepadVendorForID(ids[i]) : 0,
+              p_SDL_GetGamepadProductForID ? p_SDL_GetGamepadProductForID(ids[i]) : 0, path ? path : "no path",
+              player == 0 ? "player 1" : player == 1 ? "player 2" : "on no player");
+    }
+    if (ids) p_SDL_free(ids);
+    if (!count) logf_("    no controller listed");
+    for (int k = 0; k < MAX_PADS; k++) {
+        SDL_Gamepad *pad = g_pads[k];
+        if (!pad) continue;
+        unsigned b = 0;
+        for (int i = 0; i < 15; i++) if (p_SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) b |= 1u << i;
+        logf_("    player %d (%s): buttons %04X, left (%d, %d), right (%d, %d), triggers %d %d", k + 1,
+              p_SDL_GetGamepadName(pad) ? p_SDL_GetGamepadName(pad) : "?", b,
+              p_SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), p_SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
+              p_SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), p_SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY),
+              p_SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), p_SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    }
+}

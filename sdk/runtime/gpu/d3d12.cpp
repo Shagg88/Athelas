@@ -434,6 +434,18 @@ public:
     void SetGamma(const uint8_t* ramp) override;
     void BeginQuery() override;
     void Screenshot(Target& t, const std::string& suffix = {});  // suffix: a pair's (F7) name after the game's
+    // the frame as the screen shows it, into a new picture (copy source) at most max_h high (0: full size)
+    ComPtr<ID3D12Resource> ShotImage(Target& t, uint32_t max_h, uint32_t& w, uint32_t& h);
+    // the snapshot's last seconds (\, app Snapshot): a small picture every half second, the last 20 kept on the GPU
+    struct Recent {
+        ComPtr<ID3D12Resource> res;
+        uint32_t w = 0, h = 0;
+        int64_t ms = 0;
+    };
+    std::deque<Recent> recent_;
+    int64_t recent_ms_ = 0;
+    void KeepRecent(Target& t);
+    void SaveRecent(const std::filesystem::path& dir);
     int pair_step_ = 0;  // F7: 1 while the pair's second shot is due
     std::string pair_name_;
     uint8_t Brighten(uint8_t v) const;
@@ -1359,12 +1371,13 @@ void D3D12Backend::Flush() { Submit(true); }
 
 // the picture as shown: the frame at its render size, made as wide as the screen shows it (16:9 with widescreen),
 // saved as <PREFIX>_<date>_<time>_<ms>.png as ROTK Fix names its own, on the texture pack writer's thread
-void D3D12Backend::Screenshot(Target& t, const std::string& suffix) {
+ComPtr<ID3D12Resource> D3D12Backend::ShotImage(Target& t, uint32_t max_h, uint32_t& w, uint32_t& h) {
     // the frame through the same pass as the screen (brightness, sharpening, colour look), without HDR; a movie as
     // the screen shows it: the screen's shape at the frame's height, the picture placed by movie_display as in
     // BlitMovie, with its bars
     const app::Settings& stg = app::Get();
-    uint32_t h = t.h, w = app::Widescreen() ? uint32_t(float(t.h) * app::FrameAspect() + 0.5f) : t.w;
+    h = t.h;
+    w = app::Widescreen() ? uint32_t(float(t.h) * app::FrameAspect() + 0.5f) : t.w;
     ID3D12Resource* src = t.res.Get();
     D3D12_RESOURCE_STATES* src_state = &t.state;
     DXGI_FORMAT fmt = t.fmt;
@@ -1392,6 +1405,12 @@ void D3D12Backend::Screenshot(Target& t, const std::string& suffix) {
         }
         vx = (float(w) - vw) / 2;
         vy = (float(h) - vh) / 2;
+    }
+    if (max_h && h > max_h) {  // smaller: the picture and a movie's place in it alike
+        float k = float(max_h) / float(h);
+        w = std::max(1u, uint32_t(float(w) * k + 0.5f));
+        h = max_h;
+        vx *= k; vy *= k; vw *= k; vh *= k;
     }
     ComPtr<ID3D12Resource> down;
     {
@@ -1423,6 +1442,12 @@ void D3D12Backend::Screenshot(Target& t, const std::string& suffix) {
             down.Reset();
         }
     }
+    return down;
+}
+
+void D3D12Backend::Screenshot(Target& t, const std::string& suffix) {
+    uint32_t w = 0, h = 0;
+    ComPtr<ID3D12Resource> down = ShotImage(t, 0, w, h);
     std::vector<uint8_t> px;
     if (!down || !ReadBack(down.Get(), w, h, px)) {
         LOGW("screenshot: the frame could not be read back");
@@ -1442,6 +1467,38 @@ void D3D12Backend::Screenshot(Target& t, const std::string& suffix) {
     std::filesystem::path file = app::ScreenshotDir() / (suffix.empty() ? std::string(name) : prefix + suffix);
     pack::WritePngLater(file, w, h, std::move(px));
     LOGR("screenshot: %s (%ux%u)", file.string().c_str(), w, h);
+}
+
+void D3D12Backend::KeepRecent(Target& t) {
+    int64_t now = int64_t(GetTickCount64());
+    if (now - recent_ms_ < 500) return;
+    recent_ms_ = now;
+    Recent r;
+    r.res = ShotImage(t, 360, r.w, r.h);
+    if (!r.res) return;
+    r.ms = now;
+    recent_.push_back(std::move(r));
+    while (recent_.size() > 20) {
+        Release(std::move(recent_.front().res));
+        recent_.pop_front();
+    }
+}
+
+void D3D12Backend::SaveRecent(const std::filesystem::path& dir) {
+    int64_t now = int64_t(GetTickCount64());
+    int i = 0;
+    for (Recent& r : recent_) {
+        std::vector<uint8_t> px;
+        if (!ReadBack(r.res.Get(), r.w, r.h, px)) continue;
+        for (size_t k = 0; k < px.size(); k += 4) {
+            std::swap(px[k], px[k + 2]);
+            px[k + 3] = 255;
+        }
+        char name[64];
+        std::snprintf(name, sizeof(name), "before_%02d (%.1f s before).png", ++i, double(now - r.ms) / 1000.0);
+        pack::WritePngLater(dir / name, r.w, r.h, std::move(px));
+    }
+    LOGR("snapshot: the last %d seconds as %d small pictures (before_*.png)", int(recent_.size() + 1) / 2, i);
 }
 
 bool D3D12Backend::EnsureQueries() {
@@ -4385,15 +4442,7 @@ void D3D12Backend::FinishCapture(const Surface& front) {
 }
 
 void D3D12Backend::StartCapture() {
-    SYSTEMTIME tm;
-    GetLocalTime(&tm);
-    char stamp[32];
-    snprintf(stamp, sizeof(stamp), "%02u%02u%02u_%03u", tm.wHour, tm.wMinute, tm.wSecond, tm.wMilliseconds);
-    std::error_code ec;
-    // beside the log folder: logs\..\captures by default, or next to a launcher's log
-    std::filesystem::path base = app::Args().log.empty() ? app::ExeDir() : app::LogFolder();
-    cap_dir_ = std::filesystem::weakly_canonical(base / diag::CaptureDir() / stamp, ec);
-    std::filesystem::create_directories(cap_dir_, ec);
+    cap_dir_ = NewCaptureDir();
     cap_ = _wfopen((cap_dir_ / "frame.txt").c_str(), L"w");
     cap_i_ = cap_rt_ = 0;
     cap_seen_.clear();
@@ -4812,6 +4861,7 @@ void D3D12Backend::CountFps() {
     double el = std::chrono::duration<double>(now - fps_t_).count();
     if (el >= 0.5) {
         fps_ = fps_n_ / el;
+        g_backend_fps = float(fps_);
         fps_n_ = 0;
         fps_t_ = now;
     }
@@ -5060,6 +5110,15 @@ void D3D12Backend::Present(const Surface& front) {
     frame_sides_ = g_frame_sides.exchange(1.0f);
     if (!g_movie) movie_on_ = false;  // first, so a screenshot just after a movie shows the game
     if (t && g_screenshot.exchange(false)) Screenshot(*t);
+    if (t) {
+        std::filesystem::path dir;
+        {
+            std::lock_guard<std::mutex> l(g_snapshot_m);
+            dir.swap(g_snapshot_recent_dir);
+        }
+        if (!dir.empty()) SaveRecent(dir);
+    }
+    if (t) KeepRecent(*t);
     // F7: this frame, then the next drawn with texture packs the other way round, as one pair of shots
     if (t && pair_step_ == 1) {
         Screenshot(*t, pair_name_ + (g_pack_off ? "_original.png" : "_pack.png"));

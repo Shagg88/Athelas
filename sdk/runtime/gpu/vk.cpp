@@ -275,6 +275,19 @@ private:
     VkPipeline depth_copy_pipe_ = VK_NULL_HANDLE;
     // the frame as the screen pass draws it, to a PNG; suffix: a F7 pair's name after the game's
     void Screenshot(Target& t, const std::string& suffix = {});
+    // the frame as the screen shows it, drawn into a new image (left ready to copy from) at most max_h high (0: full)
+    bool ShotImage(Target& t, uint32_t max_h, Image& shot, uint32_t& w, uint32_t& h, bool& ok);
+    bool ReadImage(Image& im, uint32_t w, uint32_t h, std::vector<uint8_t>& px);
+    // the snapshot's last seconds (\, app Snapshot): a small picture every half second, the last 20 kept on the GPU
+    struct Recent {
+        Image im;
+        uint32_t w = 0, h = 0;
+        int64_t ms = 0;
+    };
+    std::deque<Recent> recent_;
+    int64_t recent_ms_ = 0;
+    void KeepRecent(Target& t);
+    void SaveRecent(const std::filesystem::path& dir);
     std::string pair_name_;
     int pair_step_ = 0;
     // S9, movies as Direct3D 12 shows them: each movie frame kept, averaged to up to twice the console's size, in a
@@ -1358,6 +1371,8 @@ void VkBackend::Destroy() {
         for (MovieFrame& m : movie_ring_) DestroyImage(m.img);
         for (Image& im : cap_hold_) DestroyImage(im);
         cap_hold_.clear();
+        for (Recent& r : recent_) DestroyImage(r.im);
+        recent_.clear();
         if (cap_) fclose(cap_);
         cap_ = nullptr;
         DestroyImage(scratch_);
@@ -4955,6 +4970,7 @@ void VkBackend::CountFps() {
     fps_frames_++;
     if (now - fps_start_ >= 500) {
         fps_ = double(fps_frames_) * 1000.0 / double(now - fps_start_);
+        g_backend_fps = float(fps_);
         fps_frames_ = 0;
         fps_start_ = now;
     }
@@ -5557,8 +5573,9 @@ void VkBackend::ArtShot() {
 // \ (or a test's XBE_SHOT_FRAMES / SHOT): the frame as the screen pass draws it, at the frame's own size (its height,
 // its width at the frame's shape when widescreen), as Direct3D 12's Screenshot names and writes it. Movies and the
 // colour looks come with S9 / S10.
-void VkBackend::Screenshot(Target& t, const std::string& suffix) {
-    uint32_t h = t.h, w = app::Widescreen() ? uint32_t(float(t.h) * app::FrameAspect() + 0.5f) : t.w;
+bool VkBackend::ShotImage(Target& t, uint32_t max_h, Image& shot, uint32_t& w, uint32_t& h, bool& ok) {
+    h = t.h;
+    w = app::Widescreen() ? uint32_t(float(t.h) * app::FrameAspect() + 0.5f) : t.w;
     // a movie as the screen shows it (S9, as Direct3D 12): the screen's shape at the frame's height, the picture placed
     // by movie_display with its bars
     MovieFrame* movie = PickMovieFrame();
@@ -5576,7 +5593,12 @@ void VkBackend::Screenshot(Target& t, const std::string& suffix) {
         vx = (float(w) - vw) / 2;
         vy = (float(h) - vh) / 2;
     }
-    Image shot;
+    if (max_h && h > max_h) {  // smaller: the picture and a movie's place in it alike
+        float k = float(max_h) / float(h);
+        w = std::max(1u, uint32_t(float(w) * k + 0.5f));
+        h = max_h;
+        vx *= k; vy *= k; vw *= k; vh *= k;
+    }
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = kColorFormat;
@@ -5585,10 +5607,7 @@ void VkBackend::Screenshot(Target& t, const std::string& suffix) {
     ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (!EnsureReadback(VkDeviceSize(w) * h * 4) || !MakeImage(shot, ci, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT)) {
-        LOGW("screenshot: the frame could not be read back");
-        return;
-    }
+    if (!MakeImage(shot, ci, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT)) return false;
     ToLayout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     ToLayout(shot.image, false, shot.layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkCommandBuffer cb = Cmd();
@@ -5610,7 +5629,6 @@ void VkBackend::Screenshot(Target& t, const std::string& suffix) {
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
     float c[32];
-    bool ok;
     if (movie) {
         BlitConstants(c, t.gw, t.gh, gamma_, true);
         std::copy(place.uv, place.uv + 4, c);
@@ -5623,22 +5641,70 @@ void VkBackend::Screenshot(Target& t, const std::string& suffix) {
     }
     vkCmdEndRenderingKHR(cb);
     ToLayout(shot.image, false, shot.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    return true;
+}
+
+bool VkBackend::ReadImage(Image& im, uint32_t w, uint32_t h, std::vector<uint8_t>& px) {
+    if (!EnsureReadback(VkDeviceSize(w) * h * 4)) return false;
+    VkCommandBuffer cb = Cmd();
     VkBufferImageCopy cp{};
     cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.imageExtent = {w, h, 1};
-    vkCmdCopyImageToBuffer(cb, shot.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_, 1, &cp);
+    vkCmdCopyImageToBuffer(cb, im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_, 1, &cp);
     ReadbackToHost();
-    Submit(true);  // a screenshot waits for its frame (rare: a key or a test)
-    if (!ok || lost_ || !readback_cpu_) {
-        DestroyImage(shot);
-        LOGW("screenshot: the frame could not be read back");
-        return;
-    }
-    std::vector<uint8_t> px(readback_cpu_, readback_cpu_ + size_t(w) * h * 4);
-    DestroyImage(shot);  // (the GPU is done with it: Submit waited)
+    Submit(true);  // waits for its frame (rare: a key or a test)
+    if (lost_ || !readback_cpu_) return false;
+    px.assign(readback_cpu_, readback_cpu_ + size_t(w) * h * 4);
     for (size_t i = 0; i < px.size(); i += 4) {  // BGRA to RGBA, opaque
         std::swap(px[i], px[i + 2]);
         px[i + 3] = 255;
+    }
+    return true;
+}
+
+void VkBackend::KeepRecent(Target& t) {
+    int64_t now = int64_t(GetTickCount64());
+    if (now - recent_ms_ < 500) return;
+    recent_ms_ = now;
+    Recent r;
+    bool ok = false;
+    if (!ShotImage(t, 360, r.im, r.w, r.h, ok)) return;
+    if (!ok) {
+        frames_[frame_].garbage.push_back(r.im);
+        return;
+    }
+    r.ms = now;
+    recent_.push_back(r);
+    while (recent_.size() > 20) {
+        frames_[frame_].garbage.push_back(recent_.front().im);
+        recent_.pop_front();
+    }
+}
+
+void VkBackend::SaveRecent(const std::filesystem::path& dir) {
+    int64_t now = int64_t(GetTickCount64());
+    int i = 0;
+    for (Recent& r : recent_) {
+        std::vector<uint8_t> px;
+        if (!ReadImage(r.im, r.w, r.h, px)) continue;
+        char name[64];
+        std::snprintf(name, sizeof(name), "before_%02d (%.1f s before).png", ++i, double(now - r.ms) / 1000.0);
+        pack::WritePngLater(dir / name, r.w, r.h, std::move(px));
+    }
+    LOGR("snapshot: the last %d seconds as %d small pictures (before_*.png)", int(recent_.size() + 1) / 2, i);
+}
+
+void VkBackend::Screenshot(Target& t, const std::string& suffix) {
+    uint32_t w = 0, h = 0;
+    Image shot;
+    bool ok = false;
+    std::vector<uint8_t> px;
+    bool made = ShotImage(t, 0, shot, w, h, ok);
+    bool read = made && ok && ReadImage(shot, w, h, px);
+    if (made) DestroyImage(shot);  // (the GPU is done with it: ReadImage waited)
+    if (!read) {
+        LOGW("screenshot: the frame could not be read back");
+        return;
     }
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -5655,15 +5721,7 @@ void VkBackend::Screenshot(Target& t, const std::string& suffix) {
 // ---- F3 frame captures (S2)
 
 void VkBackend::StartCapture() {
-    SYSTEMTIME tm;
-    GetLocalTime(&tm);
-    char stamp[32];
-    snprintf(stamp, sizeof(stamp), "%02u%02u%02u_%03u", tm.wHour, tm.wMinute, tm.wSecond, tm.wMilliseconds);
-    std::error_code ec;
-    // beside the log folder: logs\..\captures by default, or next to a launcher's log (as Direct3D 12)
-    std::filesystem::path base = app::Args().log.empty() ? app::ExeDir() : app::LogFolder();
-    cap_dir_ = std::filesystem::weakly_canonical(base / diag::CaptureDir() / stamp, ec);
-    std::filesystem::create_directories(cap_dir_, ec);
+    cap_dir_ = NewCaptureDir();
     cap_ = _wfopen((cap_dir_ / "frame.txt").c_str(), L"w");
     cap_i_ = cap_rt_ = 0;
     cap_seen_.clear();
@@ -5884,6 +5942,15 @@ void VkBackend::Present(const Surface& front) {
     frame_sides_ = g_frame_sides.exchange(1.0f);
     if (!g_movie) movie_on_ = false;  // first, so a screenshot just after a movie shows the game
     if (t && g_screenshot.exchange(false)) Screenshot(*t);  // (it submits and waits; the frame records on after it)
+    if (t) {
+        std::filesystem::path dir;
+        {
+            std::lock_guard<std::mutex> l(g_snapshot_m);
+            dir.swap(g_snapshot_recent_dir);
+        }
+        if (!dir.empty()) SaveRecent(dir);
+    }
+    if (t) KeepRecent(*t);
     // F7: this frame, then the next drawn with texture packs the other way round, as one pair of shots (as D3D12)
     if (t && pair_step_ == 1) {
         Screenshot(*t, pair_name_ + (g_pack_off ? "_original.png" : "_pack.png"));

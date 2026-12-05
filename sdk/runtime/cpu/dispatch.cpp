@@ -148,14 +148,20 @@ uint32_t CallGuest(X86Context& ctx, uint32_t fn, const uint32_t* args, size_t co
 
 namespace kernel {
 // return addresses found on the guest stack, the cheapest way to place a guest event
-void LogGuestStack(X86Context& ctx, int words) {
-    LOGE("  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X", ctx.eax, ctx.ecx, ctx.edx, ctx.ebx,
-         ctx.esp, ctx.ebp, ctx.esi, ctx.edi);
+// error: a crash's (error lines); else the snapshot's (\ pressed, app main.cpp), plain lines in the log
+void LogGuestStack(X86Context& ctx, int words, bool error) {
+    char line[160];
+    snprintf(line, sizeof line, "  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X", ctx.eax, ctx.ecx,
+             ctx.edx, ctx.ebx, ctx.esp, ctx.ebp, ctx.esi, ctx.edi);
+    if (error) LOGE("%s", line);
+    else LOGR("%s", line);
     for (int i = 0; i < words; i++) {
         uint32_t a = ctx.esp + uint32_t(i) * 4;
         if (!mem::IsCommitted(a)) break;
         uint32_t v = R32(a);
-        if (v >= X86CodeBase && v < X86CodeEnd) LOGE("  [esp+%03X] %08X", i * 4, v);
+        if (v < X86CodeBase || v >= X86CodeEnd) continue;
+        if (error) LOGE("  [esp+%03X] %08X", i * 4, v);
+        else LOGR("  [esp+%03X] %08X", i * 4, v);
     }
 }
 }  // namespace kernel

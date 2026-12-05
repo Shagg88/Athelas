@@ -82,6 +82,7 @@ void Register(const ThreadRef& t) {
 
 void Unregister(Thread* t) {
     std::lock_guard<std::mutex> lock(g_threads_lock);
+    t->ctx = nullptr;   // its context lives on the thread's own stack, which is about to go (LogThreadStacks)
     g_threads.erase(std::remove_if(g_threads.begin(), g_threads.end(), [t](const ThreadRef& r) { return r.get() == t; }),
                     g_threads.end());
 }
@@ -173,6 +174,19 @@ void SetGuestAffinity(uint64_t mask) { g_affinity.store(mask); }
 
 Thread* Current() { return t_current.get(); }
 ThreadRef CurrentRef() { return t_current; }
+
+// \ (app Snapshot): each guest thread's place and stack, with the thread list held (so none ends meanwhile) and the
+// memory lock (so no stack is freed while read)
+void LogThreadStacks(int words) {
+    std::lock_guard<std::mutex> lock(g_threads_lock);
+    mem::Lock();
+    for (auto& t : g_threads)
+        if (t->ctx) {
+            LOGR("  thread %X (priority %d)", t->id, t->priority);
+            LogGuestStack(*t->ctx, words, false);
+        }
+    mem::Unlock();
+}
 
 std::vector<ThreadRef> Threads() {
     std::lock_guard<std::mutex> lock(g_threads_lock);

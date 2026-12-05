@@ -182,6 +182,7 @@ std::filesystem::path TextureDir();  // --textures, or textures beside the exe: 
 std::filesystem::path SavesDir();        // --saves, or hdd beside the exe (hddN for --instance N above 1)
 std::filesystem::path ShaderCacheDir();  // --shader-cache, or shadercache beside the exe
 std::filesystem::path ScreenshotDir();   // --screenshots, or Screenshots beside the exe
+void SnapshotDone();   // main.cpp: the snapshot's frames logged in full (d3d8.cpp counts them): the log level back
 std::filesystem::path LogFolder();       // --log's folder, or logs beside the exe; crash dumps and M captures go by it
 void LogSystem();    // the machine and the settings, at a run's start
 uint64_t OneCoreMask();  // the fastest processor core, as an affinity mask (for [system] one_core)

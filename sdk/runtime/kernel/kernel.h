@@ -192,7 +192,8 @@ ThreadRef CurrentRef();
 void StartHostThread(const char* name, std::function<void(X86Context&)> fn);
 void RunDpcs(X86Context& ctx);
 void InitKernelData();
-void LogGuestStack(X86Context& ctx, int words);
+std::vector<std::string> RecentFiles();   // files.cpp: the last files the game opened, oldest first
+void LogGuestStack(X86Context& ctx, int words, bool error = true);  // error lines, or plain ones (a snapshot)
 ThreadRef CreateThread(uint32_t stack_size, uint32_t tls_size, uint32_t system_routine, uint32_t start_routine,
                        uint32_t start_context, bool suspended);
 void StartThread(ThreadRef t);
@@ -227,6 +228,7 @@ struct Blocking {
 bool RunApcs(Thread& t);
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3);
 std::vector<ThreadRef> Threads();
+void LogThreadStacks(int words);   // \ (app Snapshot)
 
 // files
 void MountDefaults(const std::string& game_dir, const std::string& data_dir, uint32_t title_id);

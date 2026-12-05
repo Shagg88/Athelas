@@ -41,6 +41,7 @@ void Swallow();  // keyboard.cpp: keys down now are not read again until release
 }
 
 namespace app {
+extern std::atomic<int64_t> g_snapshot_ms;   // main.cpp: the last snapshot (\ pressed), GetTickCount64
 
 namespace {
 
@@ -552,6 +553,15 @@ void DrawOverlay(double) {
         std::snprintf(text, sizeof text, ">> %ux", times);
         float w = ImGui::GetFont()->CalcTextSizeA(f, 1e9f, 0.0f, text).x;
         ImGui::GetForegroundDrawList()->AddText(nullptr, f, ImVec2(v->Pos.x + v->Size.x - w - f, v->Pos.y + f * 0.8f),
+                                                IM_COL32(255, 220, 90, 230), text);
+    }
+    // the snapshot (\ pressed, main.cpp): a note for three seconds, drawn after the screenshot was taken
+    if (int64_t t = g_snapshot_ms.load(); t && int64_t(GetTickCount64()) - t < 3000) {
+        const ImGuiViewport* v = ImGui::GetMainViewport();
+        float f = ImGui::GetFontSize() * UiScale();
+        const char* text = "Snapshot saved: screenshot, frame capture and diagnostics";
+        float w = ImGui::GetFont()->CalcTextSizeA(f, 1e9f, 0.0f, text).x;
+        ImGui::GetForegroundDrawList()->AddText(nullptr, f, ImVec2(v->Pos.x + (v->Size.x - w) * 0.5f, v->Pos.y + f * 0.8f),
                                                 IM_COL32(255, 220, 90, 230), text);
     }
     if (g_vulkan_fallback) {   // the first 12 s: Direct3D 12 couldn't start, so Vulkan draws the game

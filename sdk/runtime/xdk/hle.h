@@ -162,3 +162,8 @@ inline float GF(uint32_t va) {
     std::memcpy(&f, ::kernel::HostPtr(va), 4);
     return f;
 }
+
+namespace dsound {
+// \ (app Snapshot): every sound playing now and the listener, into the log
+void LogSnapshot();
+}  // namespace dsound

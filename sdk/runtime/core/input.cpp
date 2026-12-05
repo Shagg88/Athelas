@@ -324,6 +324,11 @@ Pad Raw(int port) { return Read(port, false); }
 
 bool Connected(int port) { return Read(port, false).connected || keys::Claims(port); }
 
+namespace {
+std::mutex g_last_lock;
+Pad g_last[4];  // what the game last read on each port (LogSnapshot)
+}  // namespace
+
 Pad Poll(int port) {
     Pad p = Read(port, true);
     // [window] background_input off: the controller stays plugged in but presses nothing without the focus
@@ -342,6 +347,10 @@ Pad Poll(int port) {
     }
     keys::Merge(port, p);
     if (logx::GetLevel() >= 1) LogPresses(port, p);
+    if (port >= 0 && port < 4) {
+        std::lock_guard l(g_last_lock);
+        g_last[port] = p;
+    }
     return p;
 }
 
@@ -373,6 +382,45 @@ int Style(int port) {
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return 2;
         default: return 0;
+    }
+}
+
+// \ (app Snapshot): every controller Windows lists through SDL (opened or not), which port each plays on, and what
+// each port reads now, before and after the [controls] layout and the keyboard (#131, #18, #15, #77)
+void LogSnapshot() {
+    LOGR("  controllers:%s%s", g_sdl ? "" : " SDL didn't start", g_wine ? " (Wine/Proton)" : "");
+    if (!g_sdl) return;
+    int count = 0;
+    if (SDL_JoystickID* ids = SDL_GetJoysticks(&count)) {
+        for (int i = 0; i < count; i++) {
+            const char* name = SDL_GetJoystickNameForID(ids[i]);
+            const char* path = SDL_GetJoystickPathForID(ids[i]);
+            int port = -1;
+            {
+                std::lock_guard lock(g_lock);
+                for (int k = 0; k < 4; k++)
+                    if (g_pads[k] && SDL_GetGamepadID(g_pads[k]) == ids[i]) port = k;
+            }
+            LOGR("    %s (%04X:%04X) %s, %s; %s", name ? name : "?", SDL_GetJoystickVendorForID(ids[i]),
+                 SDL_GetJoystickProductForID(ids[i]), path ? path : "no path",
+                 SDL_IsGamepad(ids[i]) ? "a gamepad" : "not a gamepad to SDL (no mapping)",
+                 port >= 0 ? ("port " + std::to_string(port + 1)).c_str() : "on no port");
+        }
+        SDL_free(ids);
+    }
+    if (!count) LOGR("    none listed");
+    for (int k = 0; k < 4; k++) {
+        Pad r = Read(k, false), g;
+        {
+            std::lock_guard l(g_last_lock);
+            g = g_last[k];
+        }
+        if (!r.connected && !g.connected && !keys::Claims(k)) continue;
+        LOGR("    port %d%s: pad buttons %04X A%u B%u X%u Y%u Bk%u W%u LT%u RT%u L(%d,%d) R(%d,%d); the game last read %04X A%u B%u X%u "
+             "Y%u Bk%u W%u LT%u RT%u L(%d,%d) R(%d,%d)", k + 1, keys::Claims(k) ? " (keyboard plays here)" : "",
+             r.buttons, r.analog[0], r.analog[1], r.analog[2], r.analog[3], r.analog[4], r.analog[5], r.analog[6],
+             r.analog[7], r.lx, r.ly, r.rx, r.ry, g.buttons, g.analog[0], g.analog[1], g.analog[2], g.analog[3],
+             g.analog[4], g.analog[5], g.analog[6], g.analog[7], g.lx, g.ly, g.rx, g.ry);
     }
 }
 

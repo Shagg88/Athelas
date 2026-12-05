@@ -552,7 +552,7 @@ static HANDLE WINAPI hook_CreateFileA(LPCSTR n, DWORD a, DWORD sh, LPSECURITY_AT
     char modPath[MAX_PATH];
     if (n && a == GENERIC_READ) n = redirect_mod_file(n, modPath, sizeof modPath);
     InterlockedIncrement(&g_hitch[HITCH_FILES]);
-    if (n && !IsBadStringPtrA(n, MAX_PATH)) { note_level_file(n); achieve_file(n); }
+    if (n && !IsBadStringPtrA(n, MAX_PATH)) { note_level_file(n); achieve_file(n); snap_note_file(n); }
     if (n) { const char *b = strrchr(n, '\\'); lstrcpynA(g_lastFile, b ? b + 1 : n, sizeof g_lastFile); }
     /* The game's file layer (0x4A5D50) opens every data file with FILE_FLAG_NO_BUFFERING, so each small read
      * while playing (32-64 KB of a level's streamed parts, sound, movies) goes to the drive, with no read-ahead.

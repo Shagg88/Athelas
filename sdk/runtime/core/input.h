@@ -26,5 +26,7 @@ bool Connected(int port);
 void Rumble(int port, uint16_t left, uint16_t right);
 // the kind of controller on that port, for button pictures: 0 none or Xbox-like, 1 PlayStation, 2 Nintendo
 int Style(int port);
+// \ (app Snapshot): the controllers listed and what each port reads now, into the log
+void LogSnapshot();
 
 }  // namespace input

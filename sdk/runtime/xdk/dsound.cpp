@@ -1494,3 +1494,42 @@ STREAM(SetEG, 2) { return 0; }
 STREAM(SetOutputBuffer, 2) { return 0; }
 // (this, desc, stream out, outer unknown): the device method form of DirectSoundCreateStream
 HLE_STDCALL(IDirectSound_CreateSoundStream, 4) { return NewStream(a[1], a[2]); }
+
+// \ (app Snapshot): every sound playing now, as the mixer hears it (#92, #90, #30): its kind, rate and format, its
+// own volume and level on the left and right after 3D, where it is and how far it carries, its mix bins and where
+// it plays into; and the listener and the mix's levels
+namespace dsound {
+void LogSnapshot() {
+    std::lock_guard<std::recursive_mutex> l(g_lock);
+    LOGR("  sound playing now:");
+    int total = 0, on = 0;
+    for (auto& [obj, v] : g_voices) {
+        total++;
+        bool playing = v.stream ? !v.packets.empty() : v.playing;
+        if (!playing) continue;
+        on++;
+        float g[2][2];
+        Levels(v, g);
+        char bins[96] = "";
+        size_t n = 0;
+        for (uint32_t k = 0; k < v.nbins && k < 8 && n + 12 < sizeof(bins); k++)
+            n += size_t(std::snprintf(bins + n, sizeof(bins) - n, "%s%u:%d", k ? " " : "", v.bin[k], v.bin_mb[v.bin[k] & 31]));
+        LOGR("    %s %08X: %u Hz %u ch %u-bit (tag %u)%s%s%s; volume %.3f (headroom %.3f), heard L %.3f/%.3f R %.3f/%.3f; "
+             "bins [%s]%s%s",
+             v.stream ? "stream" : "buffer", obj, v.freq ? v.freq : v.rate, v.channels, v.bits, v.tag,
+             v.looping ? ", looping" : "", v.paused ? ", paused" : "", v.sync ? ", held for SynchPlayback" : "",
+             double(v.volume), double(v.headroom), double(g[0][0]), double(g[0][1]), double(g[1][0]), double(g[1][1]),
+             bins, v.output ? (", into buffer " + std::to_string(v.output)).c_str() : "",
+             v.input_bin ? (", a mix-in of bin " + std::to_string(v.input_bin)).c_str() : "");
+        if (v.is3d)
+            LOGR("      3D%s at (%.1f, %.1f, %.1f), distance %.1f to %.1f%s", v.mode == 1 ? " head relative" : v.mode == 2 ? " off" : "",
+                 double(v.p[0]), double(v.p[1]), double(v.p[2]), double(v.min_dist), double(v.max_dist),
+                 v.has_pos ? "" : " (never given a place)");
+    }
+    LOGR("  sound: %d of %d voices playing; listener at (%.1f, %.1f, %.1f) facing (%.2f, %.2f, %.2f); mix peak L %.3f R %.3f, "
+         "level L %.3f R %.3f%s",
+         on, total, double(g_listener[0]), double(g_listener[1]), double(g_listener[2]), double(g_front[0]),
+         double(g_front[1]), double(g_front[2]), double(g_meter_peak[0].load()), double(g_meter_peak[1].load()),
+         double(g_meter_rms[0].load()), double(g_meter_rms[1].load()), g_reverb_set ? "; room reverb on" : "");
+}
+}  // namespace dsound

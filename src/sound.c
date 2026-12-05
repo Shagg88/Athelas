@@ -253,3 +253,51 @@ void sound_unmute_left_over(void)
     logf_(g_muted_by_us ? "sound: still muted from last time (the game had ended while minimized); will try again"
                         : "sound: unmuted (the game had ended while minimized)");
 }
+
+/* the snapshot (\, snap.c): how the game's sound is made and where it goes (#92, #90, #30, #116) */
+#include <audioclient.h>
+#include <propsys.h>
+void sound_log_snapshot(void)
+{
+    static const GUID iid_client = {0x1CB9AD4C, 0xDBFA, 0x4c32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
+    static const PROPERTYKEY name_key = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+    logf_("  sound: mode %s; %s%s", g_soundMode == SOUND_OFF ? "off (the game's own)" : g_soundMode == SOUND_HEADPHONES ? "headphones" : "speakers",
+          g_dsoalCreate ? "DSOAL (3D sound and EAX restored)" : g_dsoalTried ? "DSOAL failed to load, the game's own sound" : "DSOAL not started",
+          g_muted_by_us ? "; muted by ROTK Fix while minimized" : "");
+    ISimpleAudioVolume *v = session_volume();
+    if (v) {
+        float level = 0; BOOL mute = FALSE;
+        ISimpleAudioVolume_GetMasterVolume(v, &level);
+        ISimpleAudioVolume_GetMute(v, &mute);
+        logf_("    Windows' volume for the game: %.0f%%%s", level * 100.0, mute ? ", muted" : "");
+        ISimpleAudioVolume_Release(v);
+    }
+    IMMDeviceEnumerator *en = NULL;
+    IMMDevice *dev = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&en)) &&
+        SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev))) {
+        char name[256] = "?";
+        IPropertyStore *ps = NULL;
+        if (SUCCEEDED(IMMDevice_OpenPropertyStore(dev, STGM_READ, &ps))) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(IPropertyStore_GetValue(ps, &name_key, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+                WideCharToMultiByte(CP_UTF8, 0, pv.pwszVal, -1, name, sizeof name, NULL, NULL);
+            PropVariantClear(&pv);
+            IPropertyStore_Release(ps);
+        }
+        IAudioClient *ac = NULL;
+        WAVEFORMATEX *wf = NULL;
+        if (SUCCEEDED(IMMDevice_Activate(dev, &iid_client, CLSCTX_ALL, NULL, (void **)&ac)) &&
+            SUCCEEDED(IAudioClient_GetMixFormat(ac, &wf)) && wf)
+            logf_("    Windows' sound device: %s, %u channels at %lu Hz", name, wf->nChannels, (unsigned long)wf->nSamplesPerSec);
+        else
+            logf_("    Windows' sound device: %s", name);
+        if (wf) CoTaskMemFree(wf);
+        if (ac) IAudioClient_Release(ac);
+    } else {
+        logf_("    no Windows sound device");
+    }
+    if (dev) IMMDevice_Release(dev);
+    if (en) IMMDeviceEnumerator_Release(en);
+}

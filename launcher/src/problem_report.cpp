@@ -63,6 +63,58 @@ static bool make_report(App &a, std::string title)
         std::string dmp = report_newest_dump(d.second + "\\CrashDumps", 14);
         if (!dmp.empty()) { files.push_back({ d.first + "/" + dmp.substr(dmp.find_last_of('\\') + 1), dmp, false }); anyDump = true; }
     }
+    // the newest snapshot (\ pressed in a game) of each port from the last three days: its draw list, its frame as
+    // shown, the settings it had, and (with the crash file box ticked: like a crash file it can name folders) the
+    // dump of the program's threads. Its folder names sort by time.
+    std::vector<std::pair<std::string, std::string>> snaps;   // name in the zip, the captures folder
+    for (auto &d : dirs) snaps.push_back({ d.first, d.second + "\\captures" });
+    if (!a.dir.empty()) snaps.push_back({ "ROTK-PC", a.dir + "\\ROTKFix\\captures" });
+    for (auto &d : snaps) {
+        std::string root = d.second, best;
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA((root + "\\*").c_str(), &fd);
+        FILETIME bestAt = {};
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                std::string n = fd.cFileName;
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n[0] == '.') continue;
+                // a snapshot's name starts with its date ("2026-12-05 ..."); older test folders don't
+                if (n.size() < 5 || !isdigit((unsigned char)n[0]) || !isdigit((unsigned char)n[3]) || n[4] != '-') continue;
+                if (n > best) { best = n; bestAt = fd.ftLastWriteTime; }
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+        if (best.empty()) continue;
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        ULARGE_INTEGER t0, t1;
+        t0.LowPart = now.dwLowDateTime; t0.HighPart = now.dwHighDateTime;
+        t1.LowPart = bestAt.dwLowDateTime; t1.HighPart = bestAt.dwHighDateTime;
+        if (t0.QuadPart > t1.QuadPart && (t0.QuadPart - t1.QuadPart) / 10000000ull > 3ull * 86400ull) continue;
+        // every file in it but the full memory (it holds the game's pictures and sounds, and stays on this PC), the
+        // frame capture's textures (tex_*: the game's own pictures) and its in-between pictures; the dumps (the program's threads, the game's
+        // own variables) with the crash file box ticked: like a crash file they can name folders
+        std::string src = root + "\\" + best, dst = d.first + "/snapshot " + best + "/";
+        HANDLE hf = FindFirstFileA((src + "\\*").c_str(), &fd);
+        if (hf == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::string n = fd.cFileName, lower = n;
+            for (auto &c : lower) c = (char)tolower((unsigned char)c);
+            if (lower.rfind("memory (full)", 0) == 0 || lower.rfind("tex_", 0) == 0) continue;
+            if (isdigit((unsigned char)lower[0]) && lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".bmp") == 0)
+                continue;   // the frame capture's in-between pictures (dozens of MB); final.bmp and the list go
+
+            bool dump = lower.size() > 4 && (lower.compare(lower.size() - 4, 4, ".dmp") == 0 || lower.compare(lower.size() - 4, 4, ".bin") == 0);
+            if (dump && !report_with_dump()) continue;
+            if (dump) anyDump = true;
+            bool text = lower.size() > 4 && (lower.compare(lower.size() - 4, 4, ".txt") == 0 || lower.compare(lower.size() - 4, 4, ".csv") == 0 ||
+                                             lower.compare(lower.size() - 4, 4, ".ini") == 0 || lower.compare(lower.size() - 5, 5, ".toml") == 0 ||
+                                             lower.compare(lower.size() - 5, 5, ".conf") == 0);
+            files.push_back({ dst + n, src + "\\" + n, text });
+        } while (FindNextFileA(hf, &fd));
+        FindClose(hf);
+    }
     std::string sys = report_system_text();
     std::string versions = report_versions(a);
     GpuInfo gi = gpu_info();

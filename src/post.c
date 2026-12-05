@@ -415,6 +415,9 @@ out:
 
 void shot_take(IDirect3DDevice9 *dev);
 void shot_release(void);
+void shot_keep_recent(IDirect3DDevice9 *dev);
+void snap_frame(void);
+void snap_take(IDirect3DDevice9 *dev, HWND wnd);
 
 static HRESULT WINAPI hook_Present9(IDirect3DDevice9 *dev, const RECT *a, const RECT *b, HWND w, const RGNDATA *r)
 {
@@ -422,12 +425,22 @@ static HRESULT WINAPI hook_Present9(IDirect3DDevice9 *dev, const RECT *a, const 
     achieve_draw(dev);   /* "Achievement earned", over the picture and under nothing */
     RF_RunRenderHooks(dev); /* External mod visual render hooks (auras, HUD, effects) */
     RF_RunFrameHooks();  /* External mod frame hooks / updates */
-    /* Print Screen (DIK_SYSRQ) or \ (DIK_BACKSLASH): screenshot of the finished frame */
-    if (input_keyboard_seen() && (input_take_key_presses(0xB7) + input_take_key_presses(0x2B)) > 0) {
-        extern volatile LONG g_textLog;
-        shot_take(dev);
-        g_textLog = 1;   /* #61: log the next frame's text draws */
+    /* Print Screen (DIK_SYSRQ): screenshot of the finished frame. \ (DIK_BACKSLASH): the snapshot (snap.c), the
+     * screenshot with everything a bug report needs */
+    snap_frame();
+    if (input_keyboard_seen()) {
+        if (input_take_key_presses(0x2B) > 0) {
+            D3DDEVICE_CREATION_PARAMETERS cp;
+            HWND wnd = w;
+            if (!wnd && SUCCEEDED(IDirect3DDevice9_GetCreationParameters(dev, &cp))) wnd = cp.hFocusWindow;
+            snap_take(dev, wnd);
+        } else if (input_take_key_presses(0xB7) > 0) {
+            extern volatile LONG g_textLog;
+            shot_take(dev);
+            g_textLog = 1;   /* #61: log the next frame's text draws */
+        }
     }
+    shot_keep_recent(dev);
     return g_realPresent9(dev, a, b, w, r);
 }
 

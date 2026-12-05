@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -158,10 +159,76 @@ float4 blend(O i) : SV_Target {
 
 // ---- F3 frame captures (both backends)
 
-// F3 captures only with diag::CaptureDir set
-bool CaptureOn() {
-    if (diag::CaptureDir().empty()) LOG_FIRST(1, "capture: set XBE_CAPTURE_DIR");
-    return !diag::CaptureDir().empty();
+// \ captures a frame in every run (the snapshot, app main.cpp: Shagg, 5 Dec); XBE_CAPTURE_DIR / capture.on only add
+// the timed captures (AutoCaptureDue) and the testing-only extras (d3d8.cpp)
+bool CaptureOn() { return true; }
+
+// A new capture's folder: <log folder>\captures\<time> (or XBE_CAPTURE_DIR's). Without XBE_CAPTURE_DIR, only the
+// newest 8 are kept, so a player pressing \ now and then never fills the disk (each can be tens of MB)
+namespace {
+std::mutex g_frames_m;
+float g_frames[4096];
+uint32_t g_frames_n = 0;
+std::chrono::steady_clock::time_point g_frames_last;
+}  // namespace
+
+void NoteFrame() {
+    auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> l(g_frames_m);
+    if (g_frames_last.time_since_epoch().count())
+        g_frames[g_frames_n++ % 4096] = std::chrono::duration<float, std::milli>(now - g_frames_last).count();
+    g_frames_last = now;
+}
+
+std::vector<float> RecentFrameTimes() {
+    std::lock_guard<std::mutex> l(g_frames_m);
+    uint32_t kept = std::min<uint32_t>(g_frames_n, 4096);
+    std::vector<float> out;
+    out.reserve(kept);
+    for (uint32_t i = g_frames_n - kept; i < g_frames_n; i++) out.push_back(g_frames[i % 4096]);
+    return out;
+}
+
+std::filesystem::path NewCaptureDir() {
+    {   // the snapshot's own folder (\ pressed), made as the key was pressed: its log, settings and dump are there
+        std::lock_guard<std::mutex> l(g_snapshot_m);
+        if (!g_snapshot_dir.empty()) {
+            std::filesystem::path d = g_snapshot_dir;
+            g_snapshot_dir.clear();
+            return d;
+        }
+    }
+    // the local time to the millisecond, so the names sort by time
+    auto now = std::chrono::system_clock::now();
+    std::time_t t = std::chrono::system_clock::to_time_t(now);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    int ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000);
+    char stamp[48];
+    snprintf(stamp, sizeof(stamp), "%04d-%02d-%02d %02d%02d%02d_%03d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
+             tm.tm_min, tm.tm_sec, ms);
+    std::error_code ec;
+    // beside the log folder: logs\..\captures by default, or next to a launcher's log
+    std::filesystem::path base = app::Args().log.empty() ? app::ExeDir() : app::LogFolder();
+    bool testing = !diag::CaptureDir().empty();
+    std::filesystem::path root = std::filesystem::weakly_canonical(base / (testing ? diag::CaptureDir() : "captures"), ec);
+    if (!testing) {
+        std::vector<std::filesystem::path> old;
+        for (auto it = std::filesystem::directory_iterator(root, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+            if (it->is_directory(ec)) old.push_back(it->path());
+        std::sort(old.begin(), old.end());   // the names sort by time
+        while (old.size() >= 8) {
+            std::filesystem::remove_all(old.front(), ec);
+            old.erase(old.begin());
+        }
+    }
+    std::filesystem::path dir = root / stamp;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
 }
 
 // testing, with XBE_CAPTURE_DIR: frame captures without a key, at most 300 a run, to catch a screen that only lasts
