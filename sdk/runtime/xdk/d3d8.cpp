@@ -148,13 +148,27 @@ uint32_t g_screen_pixels = 640 * 480;  // the back buffer's, for visibility test
 std::recursive_mutex g_lock;
 
 std::unordered_map<uint32_t, std::shared_ptr<gpu::VertexShader>> g_vs;
-// vertex program memory, see D3DDevice_LoadVertexShader
-struct LoadedProgram {
-    std::vector<uint32_t> program;  // 4 dwords per instruction, from the address to the program's end
-    uint32_t type = 0;
+// vertex program memory, see D3DDevice_LoadVertexShader: as the console has it, one run of instructions (4 dwords
+// each) that a load overwrites only where the new program lands
+std::vector<uint32_t> g_vs_words;      // 4 per instruction
+std::vector<uint32_t> g_vs_word_type;  // per instruction: 1 + the type of the program that last wrote it (0: never written)
+struct SelectedProgram {
+    std::vector<uint32_t> run;  // the instructions it was made from (made again when the memory there changes)
+    std::shared_ptr<gpu::VertexShader> vs;
 };
-std::map<uint32_t, LoadedProgram> g_vs_memory;  // by start address
-std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<gpu::VertexShader>> g_vs_selected;  // (declaration, address)
+std::map<std::pair<uint32_t, uint32_t>, SelectedProgram> g_vs_selected;  // (declaration, address)
+// a program written into the memory at an address (LoadVertexShader, and SetVertexShader at 0 as the console's does)
+// only the instructions the new program lands on change; a program loaded below that ran into them now runs into the
+// new one (SelectVertexShader reads the memory as it is when it's selected)
+void WriteProgramMemory(const gpu::VertexShader& vs, uint32_t address) {
+    size_t n = vs.program.size() / 4;
+    if (g_vs_word_type.size() < address + n) {
+        g_vs_word_type.resize(address + n, 0);
+        g_vs_words.resize((address + n) * 4, 0);
+    }
+    std::copy(vs.program.begin(), vs.program.begin() + n * 4, g_vs_words.begin() + size_t(address) * 4);
+    std::fill(g_vs_word_type.begin() + address, g_vs_word_type.begin() + address + n, vs.program_type + 1);
+}
 std::unordered_map<uint32_t, std::shared_ptr<gpu::PixelShader>> g_ps;
 std::array<uint32_t, 3> g_buffers{};  // front, back surfaces
 uint32_t g_buffer_count = 2;
@@ -1222,6 +1236,9 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
         auto it = g_vs.find(h);
         if (it != g_vs.end()) {
             g_state.vs = it->second;
+            // the console's SetVertexShader loads the program at address 0 of the program memory (a later
+            // SelectVertexShader of 0 draws with it)
+            if (!it->second->program.empty()) WriteProgramMemory(*it->second, 0);
             // constants declared with the shader load when it is selected
             for (auto& [reg, v] : it->second->constants)
                 if (reg < 192) g_state.vsc[reg] = v;
@@ -1278,28 +1295,34 @@ void SelectVertexShader(uint32_t h, uint32_t address) {
         LOG_FIRST(8, "d3d: SelectVertexShader with unknown handle %08X", h);
         return;
     }
+    // the instructions from the address on, as the program memory holds them now (the program loaded there, the
+    // tail of one loaded below it, and past an overwritten part whatever was loaded over it), to the one marked last
+    std::vector<uint32_t> run;
+    uint32_t type = 0;
+    if (address < g_vs_word_type.size() && g_vs_word_type[address]) {
+        type = g_vs_word_type[address] - 1;
+        for (size_t i = address; i < g_vs_word_type.size(); i++) {
+            run.insert(run.end(), g_vs_words.begin() + i * 4, g_vs_words.begin() + i * 4 + 4);
+            if (g_vs_words[i * 4 + 3] & 1) break;  // last instruction
+        }
+    }
     auto key = std::make_pair(decl->handle, address);
     auto sit = g_vs_selected.find(key);
-    if (sit == g_vs_selected.end()) {
-        // the program loaded at the address, or the tail of one loaded below it
-        const LoadedProgram* lp = nullptr;
-        uint32_t skip = 0;
-        for (auto& [at, p] : g_vs_memory)
-            if (at <= address && address < at + p.program.size() / 4) {
-                lp = &p;
-                skip = address - at;
-            }
+    // made again when what the memory holds there changed: a selection kept from before could hold a program since
+    // partly overwritten (The Third Age's Helm's Deep: its characters drawn with the rain's program, flat-coloured and
+    // stretched into spikes, GitHub #120)
+    if (sit == g_vs_selected.end() || sit->second.run != run || sit->second.vs->program_type != type) {
         auto vs = std::make_shared<gpu::VertexShader>(*decl);
         vs->hash = 0;
-        if (lp) {
-            vs->program.assign(lp->program.begin() + skip * 4, lp->program.end());
-            vs->program_type = lp->type;
-        } else {
-            LOG_FIRST(8, "d3d: SelectVertexShader %08X at %u: nothing loaded there", h, address);
-        }
-        sit = g_vs_selected.emplace(key, vs).first;
+        vs->program = run;
+        vs->program_type = type;
+        if (run.empty()) LOG_FIRST(8, "d3d: SelectVertexShader %08X at %u: nothing loaded there", h, address);
+        SelectedProgram& sp = g_vs_selected[key];
+        sp.run = std::move(run);
+        sp.vs = std::move(vs);
+        sit = g_vs_selected.find(key);
     }
-    g_state.vs = sit->second;
+    g_state.vs = sit->second.vs;
     g_state.vs_handle = decl->handle;
     for (auto& [reg, v] : decl->constants)
         if (reg < 192) g_state.vsc[reg] = v;
@@ -1315,12 +1338,7 @@ HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
         return 0;
     }
     uint32_t address = a[1], n = uint32_t(it->second->program.size() / 4);
-    // programs the new one overwrites go, and every selection made from that memory
-    for (auto m = g_vs_memory.begin(); m != g_vs_memory.end();)
-        m = m->first < address + n && address < m->first + m->second.program.size() / 4 ? g_vs_memory.erase(m) : std::next(m);
-    g_vs_memory[address] = {it->second->program, it->second->program_type};
-    for (auto sel = g_vs_selected.begin(); sel != g_vs_selected.end();)
-        sel = sel->first.second >= address && sel->first.second < address + n ? g_vs_selected.erase(sel) : std::next(sel);
+    WriteProgramMemory(*it->second, address);
     LOG_FIRST(16, "d3d: LoadVertexShader %08X at %u, %u instructions", a[0], address, n);
     return 0;
 }
