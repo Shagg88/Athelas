@@ -131,6 +131,8 @@ struct Placed { float x0, x1, y0, y1, b; };
 std::vector<Placed> g_placed, g_placed_before;
 uint64_t g_placed_frame = 0;
 std::atomic<uint64_t> g_panel_frame{~0ull >> 1};     // the last frame with a menu's inset panel
+uint64_t g_backdrop_check = ~0ull;  // the frame whose first 2D draw was looked at
+bool g_backdrop = false;            // that draw was a full screen picture (HudPlace)
 
 void HudPlace(float x0, float x1, float y0, float y1, float w, float f, float& a, float& b, float& c, float& d) {
     int64_t now = NowMs();
@@ -167,6 +169,22 @@ void HudPlace(float x0, float x1, float y0, float y1, float w, float f, float& a
             b = w / 2 * (1 - a);
             c = kZoom;
             d = h / 2 * (1 - c);
+            return;
+        }
+    }
+    // screens between levels drawn on one full screen picture (the mission select's map, #111): the picture is
+    // stretched to the screen's width with the frame, so everything drawn over it is stretched the same way and
+    // stays on its place in the art. Centred as 4:3 pieces, the map's glyphs and labels sat off their marks. It goes
+    // by the frame's first 2D draw (the picture comes first; a fade comes last)
+    if (tt::InMenus()) {
+        if (g_backdrop_check != g_frame) {
+            g_backdrop_check = g_frame.load();
+            float s = w / 640, hgt = gpu::g_screen_space_height > 0 ? gpu::g_screen_space_height : 480 * s;
+            g_backdrop = f == 1 && x0 <= 2 && x1 >= w - 2 && y0 <= 2 && y1 >= hgt - 2;
+        }
+        if (g_backdrop) {
+            a = 1;
+            b = 0;
             return;
         }
     }
