@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "app/app.h"
+#include "audio/audio.h"
 #include "kernel/crypto.h"
 #include "kernel/exports.h"
 #include "kernel/lockstep.h"
@@ -1452,7 +1453,9 @@ static uint32_t VideoFlags() { return (app::Widescreen() ? 0x00010000 : 0) | 0x0
 static uint32_t AudioFlags() {
     static const uint32_t v = [] {
         const char* e = std::getenv("XBE_AUDIO_FLAGS");
-        return e ? uint32_t(std::strtoul(e, nullptr, 16)) : 0x00010001u;
+        if (e) return uint32_t(std::strtoul(e, nullptr, 16));
+        // 5.1 speakers ([audio] speakers): surround with Dolby Digital on, so the games mix to all six speakers
+        return audio::Channels() == 6 ? 0x00010002u : 0x00010001u;
     }();
     return v;
 }

@@ -636,6 +636,7 @@ HLE_STDCALL(D3D_BlockOnResource, 1) {
 // title may read what the GPU drew
 HLE_WRAP(Lock2DSurface, 6) {
     uint32_t res = a[0];
+    if (gpu::g_trace_targets_until.load(std::memory_order_relaxed) && trace::On()) trace::Lock(res);
     if ((a[5] & 0x20) && res && g_backend && kernel::ls::g_on) LOG_FIRST_R(4, "d3d: late read-back skipped in lockstep");
     if ((a[5] & 0x20) && res && g_backend && !kernel::ls::g_on) {  // D3DLOCK_NOOVERWRITE (none in lockstep: above)
         DeviceLock lock;
@@ -858,7 +859,7 @@ bool On() {
                       std::chrono::steady_clock::now().time_since_epoch()).count();
     if (now < until && g_lines < kMaxLines) return true;
     gpu::g_trace_targets_until = 0;
-    LOGI("trace: surfaces, off again");
+    LOGR("trace: surfaces, off again");
     return false;
 }
 uint32_t Data(const gpu::Surface& su) { return su.header ? mem::VirtualFromPhysical(su.data) : 0; }
@@ -897,13 +898,17 @@ void Frame(uint32_t screen) {
     uint32_t to_screen = 0;
     for (auto& [k, n] : g_draws) if (k.first == screen) to_screen += n;
     std::string rest;
-    for (auto& [d, n] : g_clears) { std::snprintf(b, sizeof(b), " %08X x%u", d, n); rest += b; }
+    for (auto& [d, n] : g_clears) {
+        if (d == screen) continue;  // every frame clears the screen: only clears of other surfaces make a line
+        std::snprintf(b, sizeof(b), " %08X x%u", d, n);
+        rest += b;
+    }
     std::string locks;
     for (auto& [d, n] : g_locks) { std::snprintf(b, sizeof(b), " %08X x%u", d, n); locks += b; }
     if (line.size() > 600) line = line.substr(0, 600) + " ...";
     if (locks.size() > 300) locks = locks.substr(0, 300) + " ...";
     if (!line.empty() || !rest.empty() || !locks.empty() || !g_copies.empty()) {
-        LOGI("trace: frame %llu: screen %08X %u draws | into targets:%s | clears:%s | copies:%s | locks:%s",
+        LOGR("trace: frame %llu: screen %08X %u draws | into targets:%s | clears:%s | copies:%s | locks:%s",
              (unsigned long long)g_presents, screen, to_screen, line.empty() ? " -" : line.c_str(),
              rest.empty() ? " -" : rest.c_str(), g_copies.empty() ? " -" : g_copies.c_str(),
              locks.empty() ? " -" : locks.c_str());

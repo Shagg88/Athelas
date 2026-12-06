@@ -251,6 +251,7 @@ private:
         uint64_t epoch = 0, sig = 0;   // the last lock seen, its memory as last matched
         bool drawn = false;            // the GPU wrote it since the last read-back
         std::vector<uint8_t> read;     // what the last read-back left in guest memory (S6: the CPU's changes to it)
+        uint64_t mem_whole = 0, mem_frame = 0, gpu_frame = 0;  // CPU writes without a lock, as Direct3D 12 (#122)
         VkImageView sample_view = VK_NULL_HANDLE;  // a depth target read by a shader: its depth alone
         Image fb;  // the copy a draw reads of the target it draws into
         // S14, anti-aliasing as Direct3D 12's: the frame's own targets have a multisampled twin the draws go into
@@ -1847,8 +1848,8 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds, bool ms) {
     if (query_pool_) QueryTopUp(cb);  // (outside the rendering)
     vkCmdBeginRenderingKHR(cb, &ri);
     rendering_ = true;
-    if (rt) rt->drawn = true;
-    if (ds) ds->drawn = true;
+    if (rt) rt->drawn = true, rt->gpu_frame = presents_;
+    if (ds) ds->drawn = true, ds->gpu_frame = presents_;
     render_rt_ = rt;
     render_ds_ = ds;
     render_ms_ = ms;
@@ -2228,6 +2229,7 @@ bool VkBackend::DepthCopy(const State& s) {
         return false;
     }
     dst.drawn = true;
+    dst.gpu_frame = presents_;
     LOG_FIRST(2, "vulkan: depth %08X copied into depth %08X", src.data, dst.data);
     return true;
 }
@@ -3069,6 +3071,22 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
         Target& t = tit->second;
         if (&t == ds) return;  // the depth buffer being drawn with: not read, as D3D12 does
         target_used_[d.data] = presents_;
+        // the CPU writing its memory without a lock (#122, as Direct3D 12's BindTargetTexture): a target not drawn
+        // into for two frames has all its memory compared once a frame; changed, the memory goes in
+        if (!t.depth && t.mem_frame != presents_ && presents_ - t.gpu_frame >= 2) {
+            t.mem_frame = presents_;
+            uint32_t total = TotalSize(d);
+            if (total && total <= (4u << 20) && mem::IsCommitted(d.data) && mem::IsCommitted(d.data + total - 1)) {
+                uint64_t h = Hash(kernel::HostPtr(d.data), total);
+                if (t.mem_whole && h != t.mem_whole) {
+                    LOG_FIRST(8, "vulkan: target %08X written by the CPU without a lock: its memory goes in", t.data);
+                    Surface su;
+                    su.header = s.textures[size_t(i)];
+                    UploadTarget(t, su);
+                }
+                t.mem_whole = h;
+            }
+        }
         // what the CPU wrote into it since goes in first (as Direct3D 12's BindTargetTexture)
         if (!t.depth && CpuWrote(t)) {
             Surface su;
@@ -3077,6 +3095,9 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
         }
         info.kind = kTex2D;
         sb.target = true;
+        // read as a picture without alpha (X8R8G8B8, X1R5G5B5): alpha 1, as the console reads it, whatever the target's own
+        // alpha holds (#127: The Third Age's attack haze tests a copy of the screen's alpha and drew nothing)
+        if (!t.depth && gpu::NoAlphaFormat(d.format)) info.flags |= kTexOpaque;
         // a pass shrinking an upscaled target averages each tap over a console texel, else its taps skip texels and
         // the glow chains ghost (Direct3D 12's kTexWide, render scale above 100%)
         float k = float(t.w) / float(std::max(t.gw, 1u));
@@ -4192,6 +4213,14 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         x1 = std::min(x1, int32_t(float(s.scissors[2]) * sx));
         y1 = std::min(y1, int32_t(float(s.scissors[3]) * sy));
     }
+    // moved with a 2D draw that was moved sideways for widescreen, as Direct3D 12 (#119)
+    if (pa != 1.0f || pb != 0.0f) {
+        float W = float(size->w);
+        auto move = [&](int32_t x) { return int32_t(((float(x) / W * 2 - 1) * pa + pb + 1) * 0.5f * W); };
+        int32_t m0 = move(x0), m1 = move(x1);
+        x0 = std::min(m0, m1);
+        x1 = std::max(m0, m1);
+    }
     x0 = std::clamp<int32_t>(x0, 0, int32_t(size->w));
     y0 = std::clamp<int32_t>(y0, 0, int32_t(size->h));
     x1 = std::clamp<int32_t>(x1, 0, int32_t(size->w));
@@ -4527,6 +4556,8 @@ void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
         vkCmdCopyImage(Cmd(), st->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dt->image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(regions.size()), regions.data());
         dt->drawn = true;
+    dt->gpu_frame = presents_;
+        dt->gpu_frame = presents_;
         if (cap_) {
             char name[32];
             snprintf(name, sizeof(name), "%04u_copy_%08X", cap_i_, dt->data);
@@ -4595,6 +4626,7 @@ void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
     vkCmdEndRenderingKHR(cb);
     writes_open_ = true;
     dt->drawn = true;
+    dt->gpu_frame = presents_;
 }
 
 // the CPU reads a surface the GPU drew: the pixels go back to guest memory (the GPU's work so far finished first)

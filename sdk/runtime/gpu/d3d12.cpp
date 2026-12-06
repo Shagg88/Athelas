@@ -1836,6 +1836,7 @@ bool D3D12Backend::BindTargets(const State& s) {
             ResWritten(*t);
         }
         t->drawn = true;
+        t->gpu_frame = presents_;
     }
     // a frame for the upscaler: its motion target beside it, cleared on the frame's first draw
     Motion* mv = UpOn() && rt && !ms ? EnsureMotion(*rt) : nullptr;
@@ -2101,6 +2102,7 @@ void D3D12Backend::DrawDepthCopy(Target& src, Target& dst, ID3D12PipelineState* 
     Alloc cb = Upload(256, 256);
     DrawFullScreen(pso, cb.gpu, slot);
     dst.drawn = true;
+    dst.gpu_frame = presents_;
     ResWritten(dst);
     bound_rt_ = bound_ds_ = nullptr;
 }
@@ -2809,6 +2811,28 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     if (&t == draw_ds_) return nullptr;
     bool feedback = &t == draw_rt_;
     stages.rt[stage] = true;
+    // read as a picture without alpha (X8R8G8B8, X1R5G5B5): alpha 1, as the console reads it, whatever the target's own
+    // alpha holds (#127: The Third Age's attack haze tests a copy of the screen's alpha, 0 here, and drew nothing)
+    if (!t.depth && NoAlphaFormat(d.format)) info.flags |= kTexOpaque;
+    // The CPU writing into a target's memory without locking it: The Fellowship of the Ring's quest journal pages are
+    // render targets the game then writes its text and tick boxes into with the CPU, no lock (#122: the 1.9.8 snapshot
+    // showed the writes, the 1.9.10 one the pages as targets). Only a lock made the target take its memory again, so
+    // pages kept old text and the right page stayed blank. Once a frame, a target read as a picture that the GPU has
+    // not drawn into for two frames has all its memory compared with the last look; changed, the memory goes in.
+    if (!t.depth && t.mem_frame != presents_ && presents_ - t.gpu_frame >= 2) {
+        t.mem_frame = presents_;
+        uint32_t total = TotalSize(d);
+        if (total && total <= (4u << 20) && mem::IsCommitted(d.data) && mem::IsCommitted(d.data + total - 1)) {
+            uint64_t h = Hash(kernel::HostPtr(d.data), total);
+            if (t.mem_whole && h != t.mem_whole) {
+                LOG_FIRST(8, "d3d12: target %08X written by the CPU without a lock: its memory goes in", t.data);
+                Surface su;
+                su.header = s.textures[size_t(stage)];
+                UploadTarget(t, su);
+            }
+            t.mem_whole = h;
+        }
+    }
     if (!t.depth && LatchCpuWrite(t)) {
         Surface su;
         su.header = s.textures[size_t(stage)];
@@ -3770,6 +3794,15 @@ void D3D12Backend::SetViewportScissor(const State& s, uint32_t gw, uint32_t gh) 
         x1 = std::min(x1, LONG(s.scissors[2] * sx));
         y1 = std::min(y1, LONG(s.scissors[3] * sy));
     }
+    // a 2D draw moved sideways for widescreen (g_ortho_place: x' = a x + b in clip space) has its clip box moved with it,
+    // or what moved out of the game's own box is cut off (#119: The Third Age's minimap, drawn inside a viewport the
+    // size of the map, lost its left part once moved to the screen's edge)
+    if (place_a_ != 1.0f || place_b_ != 0.0f) {
+        auto move = [&](LONG x) { return LONG(((float(x) / W * 2 - 1) * place_a_ + place_b_ + 1) * 0.5f * W); };
+        LONG m0 = move(x0), m1 = move(x1);
+        x0 = std::min(m0, m1);
+        x1 = std::max(m0, m1);
+    }
     D3D12_RECT rect{std::clamp<LONG>(x0, 0, LONG(W)), std::clamp<LONG>(y0, 0, LONG(H)),
                     std::clamp<LONG>(x1, 0, LONG(W)), std::clamp<LONG>(y1, 0, LONG(H))};
     // set every draw (skipping the unchanged ones made the picture's shape flip between wide and stretched, job 104);
@@ -4206,6 +4239,7 @@ void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, st
         }
     }
     t.drawn = true;
+    t.gpu_frame = presents_;
 }
 
 void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
@@ -4336,6 +4370,7 @@ void D3D12Backend::CopyByDraw(const Target& src_t, ID3D12Resource* src_res, D3D1
         Blit(src_res, src_t.fmt, uv, o);
     }
     dst_t.drawn = true;
+    dst_t.gpu_frame = presents_;
     bound_rt_ = bound_ds_ = nullptr;
 }
 
@@ -4374,6 +4409,7 @@ void D3D12Backend::CopyByRegion(const Target& src_t, ID3D12Resource* src_res, D3
         cl_->CopyTextureRegion(&dl, dx, dy, 0, &sl, &b);
     }
     dst_t.drawn = true;
+    dst_t.gpu_frame = presents_;
     bound_rt_ = bound_ds_ = nullptr;
 }
 

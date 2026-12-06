@@ -327,17 +327,29 @@ bool MixinLevels(uint32_t b, float out[2]);
 namespace {
 void LevelsOwn(Voice& v, float g[2][2]);
 Voice* Find(uint32_t obj);
+// 5.1 (audio::Channels() 6): the mixer asks LevelsOwn for each voice channel's level on the centre, sub and rear
+// speakers here (0 C, 1 LFE, 2 rear left, 3 rear right); null in stereo and for every other caller, which keeps the
+// stereo fold (centre to both sides, rear pairs to their side)
+thread_local float (*t_ext)[4] = nullptr;
 void Levels(Voice& v, float g[2][2]) {
     LevelsOwn(v, g);
     if (!dsound::g_output_buffers || !v.output) return;
     Voice* d = Find(v.output);
     if (!d || d == &v) return;
     float dg[2][2];
+    float (*ext)[4] = t_ext;
+    t_ext = nullptr;  // the output buffer's own sends only scale this voice
     LevelsOwn(*d, dg);
+    t_ext = ext;
     // the voice keeps its own pan and 3D placement; each side is scaled by the output buffer's level on that side
     for (int c = 0; c < 2; c++) {
         g[c][0] *= std::max(dg[0][0], dg[1][0]);
         g[c][1] *= std::max(dg[0][1], dg[1][1]);
+    }
+    if (ext) {
+        float m = std::max({dg[0][0], dg[0][1], dg[1][0], dg[1][1]});
+        for (int c = 0; c < 2; c++)
+            for (int k = 0; k < 4; k++) ext[c][k] *= m;
     }
 }
 // a routed voice's reverb send follows its output buffer's level too (the louder side of that buffer)
@@ -361,6 +373,10 @@ void LevelsOwn(Voice& v, float g[2][2]) {
     // a voice with any send a mix-in plays: its other sends are not taken to the front either (as with speaker bins)
     float probe[2];
     for (uint32_t s = 0; s < n && !speakers; s++) speakers |= bin[s] > kI3dl2Bin && MixinLevels(bin[s], probe);
+    float (*ext)[4] = t_ext;
+    if (ext)
+        for (int c = 0; c < 2; c++)
+            for (int k = 0; k < 4; k++) ext[c][k] = 0;
     for (uint32_t c = 0; c < 2; c++) {
         g[c][0] = g[c][1] = 0;
         for (uint32_t s = c; c < v.channels && s < per && s < n; s += step) {
@@ -370,6 +386,13 @@ void LevelsOwn(Voice& v, float g[2][2]) {
                 float x = Db(v.bin_mb[b]) * v.volume * v.headroom;
                 g[c][0] = std::max(g[c][0], x * m[0]);
                 g[c][1] = std::max(g[c][1], x * m[1]);
+                continue;
+            }
+            // 5.1: the centre, the sub and the rear pairs (4 5, and the headphone crosstalk pair behind, 8 9) to their own
+            // speakers
+            if (ext && speakers && (b == 2 || b == 3 || b == 4 || b == 5 || b == 8 || b == 9)) {
+                int k = b == 2 ? 0 : b == 3 ? 1 : (b & 1) ? 3 : 2;
+                ext[c][k] = std::max(ext[c][k], Db(v.bin_mb[b]) * v.volume * v.headroom);
                 continue;
             }
             if (speakers && (b == 3 || b > 9)) continue;  // sub and effect sends
@@ -401,6 +424,20 @@ void LevelsOwn(Voice& v, float g[2][2]) {
     for (int c = 0; c < 2; c++) {
         g[c][0] *= att * std::min(1.0f, 1.0f - pan);
         g[c][1] *= att * std::min(1.0f, 1.0f + pan);
+    }
+    if (!ext) return;
+    // 5.1: a sound behind the listener moves from the front pair to the rear pair (all the way when straight behind),
+    // as the console's 3D mixer placed it on a surround system
+    float ahead = rel ? d[2] : d[0] * g_front[0] + d[1] * g_front[1] + d[2] * g_front[2];
+    float behind = dist > 1e-3f ? std::clamp(-ahead / dist, 0.0f, 1.0f) : 0.0f;
+    float front = std::cos(behind * 1.5707963f), rear = std::sin(behind * 1.5707963f);
+    for (int c = 0; c < 2; c++) {
+        ext[c][0] *= att;
+        ext[c][1] *= att;
+        ext[c][2] = ext[c][2] * att + g[c][0] * rear;
+        ext[c][3] = ext[c][3] * att + g[c][1] * rear;
+        g[c][0] *= front;
+        g[c][1] *= front;
     }
 }
 
@@ -507,18 +544,22 @@ Wav* DumpFor(uint32_t obj) {
 }
 }  // namespace
 
-void Render(float* out, uint32_t frames) {
+// the mix: front left and right into out (frames x 2); with ext (5.1), the centre, sub and rear pair into it (frames x 4)
+void RenderMix(float* out, float* ext, uint32_t frames) {
     static const bool stats_on = std::getenv("DSOUND_STATS") != nullptr;
     const bool dump = DumpDir() != nullptr;
     std::memset(out, 0, frames * 2 * sizeof(float));
+    if (ext) std::memset(ext, 0, frames * 4 * sizeof(float));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     bool reverb = g_reverb_set && ReverbOn();
     if (reverb) g_send.assign(frames, 0.0f);
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
         if (v.input_bin) continue;  // a mix-in has no data: it plays what is sent to its bin (MixinLevels), while playing
-        float g[2][2];
+        float g[2][2], ge[2][4] = {};
+        t_ext = ext ? ge : nullptr;
         Levels(v, g);
+        t_ext = nullptr;
         float send = reverb ? SendLevel(v) * OutputScale(v) : 0.0f;
         uint32_t base = v.data + v.play_start;
         double step = double(v.freq ? v.freq : v.rate) / audio::kRate;
@@ -586,6 +627,8 @@ void Render(float* out, uint32_t frames) {
             }
             out[i * 2] += a * g[0][0] + b * g[1][0];
             out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
+            if (ext)
+                for (int k = 0; k < 4; k++) ext[i * 4 + k] += a * ge[0][k] + b * ge[1][k];
             if (send > 0) g_send[i] += (v.channels > 1 ? 0.5f * (a + b) : a) * send;
             v.pos += step;
         }
@@ -697,9 +740,31 @@ void Render(float* out, uint32_t frames) {
     }
     // above 0.8 the mix is bent smoothly towards 1 instead of clipped: a busy scene of full scale voices
     // otherwise distorts
-    for (uint32_t i = 0; i < frames * 2; i++) {
-        float x = std::fabs(out[i]);
-        if (x > 0.8f) out[i] = std::copysign(0.8f + 0.2f * std::tanh((x - 0.8f) / 0.2f), out[i]);
+    auto bend = [](float* p, uint32_t n) {
+        for (uint32_t i = 0; i < n; i++) {
+            float x = std::fabs(p[i]);
+            if (x > 0.8f) p[i] = std::copysign(0.8f + 0.2f * std::tanh((x - 0.8f) / 0.2f), p[i]);
+        }
+    };
+    bend(out, frames * 2);
+    if (ext) bend(ext, frames * 4);
+}
+
+// the sound device's block: stereo as mixed, or 5.1 (front pair, centre, sub, rear pair: audio::Channels())
+void Render(float* dst, uint32_t frames) {
+    if (audio::Channels() != 6) {
+        RenderMix(dst, nullptr, frames);
+        return;
+    }
+    static std::vector<float> front, ext;  // the mixer thread's only
+    front.resize(size_t(frames) * 2);
+    ext.resize(size_t(frames) * 4);
+    RenderMix(front.data(), ext.data(), frames);
+    for (uint32_t i = 0; i < frames; i++) {
+        float* o = dst + size_t(i) * 6;
+        o[0] = front[i * 2];
+        o[1] = front[i * 2 + 1];
+        for (int k = 0; k < 4; k++) o[2 + k] = ext[i * 4 + k];
     }
 }
 
@@ -722,12 +787,19 @@ void Start() {
         // nothing it does reaches the game)
         static std::mutex q_lock;
         static std::deque<float> q;
+        // (stereo, the same on both PCs; on a 5.1 device it plays on the front pair)
         audio::StartOutput([](float* out, uint32_t frames) {
+            const uint32_t ch = audio::Channels();
             std::lock_guard<std::mutex> l(q_lock);
-            for (uint32_t i = 0; i < frames * 2; i++) {
-                out[i] = q.empty() ? 0.0f : q.front();
-                if (!q.empty()) q.pop_front();
-            }
+            for (uint32_t i = 0; i < frames; i++)
+                for (uint32_t c = 0; c < ch; c++) {
+                    float x = 0.0f;
+                    if (c < 2 && !q.empty()) {
+                        x = q.front();
+                        q.pop_front();
+                    }
+                    out[i * ch + c] = x;
+                }
         });
         StartHostThread("audio mixer", [](X86Context&) {
             constexpr uint32_t kFrames = audio::kRate / 100;
@@ -736,7 +808,7 @@ void Start() {
             for (;;) {
                 next += 10000000;
                 kernel::ls::Block([] { return false; }, next);
-                Render(b.data(), kFrames);
+                RenderMix(b.data(), nullptr, kFrames);
                 std::lock_guard<std::mutex> l(q_lock);
                 q.insert(q.end(), b.begin(), b.end());
                 while (q.size() > audio::kRate / 2 * 2) q.pop_front();  // at most half a second behind
@@ -901,7 +973,9 @@ HLE_STDCALL(IDirectSound_Release, 1) { return 0; }
 HLE_STDCALL(DirectSoundUseFullHRTF, 0) { return 0; }
 HLE_STDCALL(DirectSoundUseLightHRTF, 0) { return 0; }
 HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
-    W32(a[1], 0);  // DSSPEAKER_STEREO
+    // DSSPEAKER_STEREO, or with 5.1 speakers ([audio] speakers) DSSPEAKER_SURROUND | DSSPEAKER_ENABLE_AC3, as the
+    // dashboard's settings (XC_AUDIO_FLAGS) say
+    W32(a[1], audio::Channels() == 6 ? 0x00010002u : 0u);
     return 0;
 }
 // (this, effect index, offset, data, size, flags): the game's own DSP effects' parameters. Not played (the port has no

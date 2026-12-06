@@ -25,6 +25,7 @@ enum : uint8_t {
                      // through a linear sampler (spread: texel step)
     kTexCrisp = 32,  // with kTexSmooth, an alpha-only picture (a font): the upscaled edge kept a pixel wide
     kTexExact = 64,  // a target read where the game's coordinates say, without the half texel back (Extension::Sampled)
+    kTexOpaque = 128, // a target read as a picture without alpha (X8R8G8B8, X1R5G5B5): alpha reads as 1, as on the console
 };
 
 struct PixelKey {

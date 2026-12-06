@@ -143,6 +143,12 @@ std::vector<cfg::Desc> SettingsList() {
          "Bluetooth speakers and headphones play sound late. This holds the movie picture back to match (150-300 ms is "
          "typical). 0 = off.",
          nullptr, &s.movie_delay, nullptr, 0, 500},
+        {"audio", "speakers", Type::Choice, "Speakers",
+         "Auto: 5.1 surround when Windows' sound output is set up for 5.1 (or more), stereo otherwise.\nStereo: two "
+         "speakers or headphones.\n5.1: centre, sub and rear speakers get their own sound, as on the Xbox with a 5.1 "
+         "system. Takes effect when the game starts.",
+         nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1"}, nullptr, nullptr,
+         {"Auto (recommended)", "Stereo", "5.1 surround"}},
         {"textures", "replace", Type::Bool, "Use texture packs",
          "Shows sharper or remade pictures from texture packs. A pack goes in its own folder inside textures\\replace; "
          "remove the folder to go back to the original pictures.",

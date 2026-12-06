@@ -19,6 +19,8 @@ struct FormatInfo {
 };
 
 const FormatInfo& Format(uint32_t xbox_format);
+// X8R8G8B8, X1R5G5B5 and their linear forms: no alpha in the picture, read as 1
+inline bool NoAlphaFormat(uint32_t f) { return f == 0x07 || f == 0x1E || f == 0x03 || f == 0x1C; }
 
 // a D3DPixelContainer decoded
 struct TextureDesc {

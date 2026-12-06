@@ -982,6 +982,7 @@ std::string PixelHlsl(const PixelKey& k) {
     if (k.programmable) {
         for (int i = 0; i < 4; i++) {
             body += TexFetch(k, i);
+            if (k.tex[i].flags & kTexOpaque) body += F("t%d.a = 1;\n", i);
             body += Hooks().Fetched(k.tex[i], i);
         }
         for (int i = 0; i < 4; i++) {
@@ -1045,6 +1046,7 @@ std::string PixelHlsl(const PixelKey& k) {
             else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) body += F("float4 t%d = %s;\n", i, cube.c_str());
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
+            if (t.flags & kTexOpaque) body += F("t%d.a = 1;\n", i);
             body += Hooks().Fetched(t, i);
             if ((k.alphakill >> i) & 1) body += F("if (t%d.a == 0) discard;\n", i);
             const char* dst = f[8] == 5 ? "tmp" : "cur";
