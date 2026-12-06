@@ -586,6 +586,10 @@ void FillTransformConstants(const State& s, GuestExtent size, DrawConstants& c, 
         LOG_FIRST(1, "gpu: an all-zero world or view transform drawn as the identity");
         return kIdentity;
     };
+    // D3DRS_VERTEXBLEND (world 1 to 3 weighted in) isn't drawn: only world 0. Logged when a game asks for it (#127:
+    // whether The Third Age's figures do, when Morgul Dispel draws one as spikes)
+    if (s.rs[kRsVertexBlend])
+        LOG_FIRST(4, "gpu: a fixed function draw with vertex blending %u (world 1-3 not applied)", s.rs[kRsVertexBlend]);
     MatMul(usable(s.transforms[kTsWorld].data()), usable(s.transforms[kTsView].data()), wv);
     MatMul(wv, s.transforms[kTsProjection].data(), wvp);
     // moved sideways by the game (g_ortho_place): clip x' = a * x + b * w

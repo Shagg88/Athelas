@@ -17,7 +17,8 @@
 //  - Never a hang: a thread that has waited kWaitMs for the gate goes on without it (logged), so a holder spinning on
 //    memory another thread fills, or holding a host lock that thread needs, only costs that long once.
 //
-// Off in lockstep mode (which has its own turns) and with XBE_GATE=0 in the environment (to compare).
+// Off by default since 1.9.15 (gate.cpp Init: it made the drawing wait and Helm's Deep drew spikes, #135); on with
+// XBE_GATE=1 in the environment, never in lockstep mode.
 #pragma once
 #include <atomic>
 #include <cstdint>

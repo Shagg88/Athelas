@@ -51,9 +51,11 @@ uint32_t MyId() {
 
 void Init() {
     const char* e = std::getenv("XBE_GATE");
-    g_on = !ls::g_on && !(e && e[0] == '0');
-    LOGR("system: the game's code runs one thread at a time, as on the Xbox; the port's own work on every core%s",
-         g_on ? "" : " - OFF (XBE_GATE=0 or lockstep): the game's threads run side by side");
+    // off by default since 1.9.15: in 1.9.13 and 1.9.14 the game thread held it while waiting for the drawing
+    // (D3D_BlockOnTime is a host wait, not a kernel one), so the drawing's callbacks waited 10 ms for it again and
+    // again (the #120 and #127 logs), and Helm's Deep drew its figures as spikes again (#135). XBE_GATE=1 turns it on.
+    g_on = !ls::g_on && e && e[0] == '1';
+    if (g_on) LOGR("system: the game's code runs one thread at a time (XBE_GATE=1)");
 }
 
 bool Preemptible() { return !AtDispatchLevel() && !ls::t_keep_turn; }

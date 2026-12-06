@@ -345,38 +345,3 @@ call = "TA_PoolRangeA"
 at = 0x0001F31E
 call = "TA_PoolRangeB"
 
-[[hook]]                   # the shared figure vertex pool made larger (#127, ta_vertexpool.cpp): its index buffer,
-at = 0x000D9502            # then its six streams and two range lists (only when the index buffer was made larger)
-call = "TA_PoolIndexSize"
-
-[[hook]]
-at = 0x000D9558
-call = "TA_PoolStreamSize"
-
-[[hook]]
-at = 0x000D95AB
-call = "TA_PoolStreamSize"
-
-[[hook]]
-at = 0x000D9600
-call = "TA_PoolStreamSize"
-
-[[hook]]
-at = 0x000D9653
-call = "TA_PoolStreamSize"
-
-[[hook]]
-at = 0x000D96A8
-call = "TA_PoolStreamSize"
-
-[[hook]]
-at = 0x000D96FB
-call = "TA_PoolStreamSize"
-
-[[hook]]
-at = 0x000D9731
-call = "TA_PoolListSize"
-
-[[hook]]
-at = 0x000D9745
-call = "TA_PoolListSize"

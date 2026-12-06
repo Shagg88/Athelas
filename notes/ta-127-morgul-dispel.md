@@ -47,3 +47,25 @@ i127-dispel, i127-dispel2), one with second_core off, one on: the same result.
 - 0xE7B60 (free) ignores a start it doesn't find in use. So a failed request now gets "the spill": one more pool's
   worth of buffer after the 3x the lists cover (buffers 4x, lists 3x). Overflowing models may share it and draw
   wrong for a frame, but nothing outside the buffers is written.
+
+## 1.9.13/1.9.14 made things worse (6 Dec morning)
+- #135 (1.9.14, Helm's Deep: every figure as spikes), #120 again on 1.9.14, #127: spikes "consistently" after a few
+  casts. None of the 1.9.14 logs has a "pool is full" line: the pool never ran out. The pool theory is unproven and
+  the resize did nothing useful.
+- The logs show "thread 0 (priority 100) waited 10 ms for thread 14 and went on beside it" over and over: the gate
+  (1.9.13) made host threads that run game code wait for the game thread, which holds it through host waits such as
+  D3D_BlockOnTime (it waits for the render thread).
+- 1.9.15: gate off by default (XBE_GATE=1), pool back to the console's size (the logging and spill code stay, the spill
+  only acts with the resize, so not at all). Back to 1.9.12's behaviour plus the #119 backing and the logging.
+
+## 1.9.14 snapshots with vertex boxes (6 Dec)
+- i127-1914a/b: every figure's strips have small boxes (2.0-3.8 units, bad 0): the posed vertices are fine.
+- Steps again: the spikes appear between draws 640 and 704 of the scene target, inside the second figure's 428 strips,
+  and they are figure-sized: the strips connect the wrong vertices. So the INDICES are wrong, not the positions.
+- The indices live in the pool's single index buffer ([pool+8], not double-buffered like the vertex slots); 0x1F3E0
+  writes them with the model's vertex range start added (u16). Indices pointing into another model's range would draw
+  that model's posed vertices with this model's topology: small box, spiky shape. To check next: when 0x1F3E0 runs
+  (once per record or every frame), and whether a record's vertex range can change while its indices keep the old
+  start; and whether the render thread reads indices later than the console (the XDK copies indices into the push
+  buffer at the draw call).
+- Also in the spike frames only: two scenery draws (vs B0160991, t0 82632B00 and 8263AB00) with an all-zero wvp.

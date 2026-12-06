@@ -4176,6 +4176,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     }
     if (cap_) {
         CaptureDraw(s, prim, count, k, c, ds, sb, info);
+        if (s.rs[kRsVertexBlend]) fprintf(cap_, " | vblend %u", s.rs[kRsVertexBlend]);  // fixed function blending (#127)
         fputs(VertexSummary(a).c_str(), cap_);
         if (count <= kQuadVertices) {  // small draws: their inputs and constants
             fprintf(cap_, "\n     verts");
