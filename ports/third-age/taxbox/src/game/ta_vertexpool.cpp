@@ -26,6 +26,11 @@
 
 namespace {
 constexpr uint32_t kPoolScale = 3;
+// one more pool's worth after the ranges the lists hand out: a request the lists can't meet gets a range there
+// ("the spill"), so its vertices and indices stay inside the buffers instead of being written from index -1 over
+// whatever lies before them (the Mumak snapshot: fog and lighting gone for the rest of the battle after a spike frame)
+constexpr uint32_t kBufferScale = kPoolScale + 1;
+constexpr uint32_t kVertices = 0x1800, kIndices = 0x2666;
 bool g_big = false;  // the index buffer was made larger, so the rest is too
 
 void Report(const char* which, uint32_t list, uint32_t want) {
@@ -47,24 +52,29 @@ void Report(const char* which, uint32_t list, uint32_t want) {
         }
     }
     LOGR("ta: the figure vertex pool's %s list is full: %u vertices asked, %u ranges (%u free, %u vertices free, largest "
-         "%u, %u in use); the model will draw over another's (#127, %u times)",
-         which, want, count, free_n, free_total, largest, used, k + 1);
+         "%u, %u in use); %s (#127, %u times)",
+         which, want, count, free_n, free_total, largest, used,
+         g_big ? "it is given the spare range" : "the model will draw over another's", k + 1);
 }
 }  // namespace
 
 // [[hook]] 0x1F312: eax the range 0xE7C50 gave from list [[0x27EB68]+0], ebx the vertices asked
 void TA_PoolRangeA(X86Context& ctx, uint8_t*) {
-    if (ctx.eax == 0xFFFFFFFFu) Report("first", ::kernel::R32(::kernel::R32(0x27EB68)), ctx.ebx);
+    if (ctx.eax != 0xFFFFFFFFu) return;
+    Report("first", ::kernel::R32(::kernel::R32(0x27EB68)), ctx.ebx);
+    if (g_big && ctx.ebx <= kVertices) ctx.eax = kVertices * kPoolScale;  // the spill (0xE7B60 frees it as a no-op)
 }
 // [[hook]] 0x1F31E: the same from list [[0x27EB68]+4]
 void TA_PoolRangeB(X86Context& ctx, uint8_t*) {
-    if (ctx.eax == 0xFFFFFFFFu) Report("second", ::kernel::R32(::kernel::R32(0x27EB68) + 4), ctx.ebx);
+    if (ctx.eax != 0xFFFFFFFFu) return;
+    Report("second", ::kernel::R32(::kernel::R32(0x27EB68) + 4), ctx.ebx);
+    if (g_big && ctx.ebx <= kIndices) ctx.eax = kIndices * kPoolScale;
 }
 
 // [[hook]] 0xD9502: the pool's index buffer from the general heap, eax its size (0x4CCC of indices after a 0x18 header)
 void TA_PoolIndexSize(X86Context& ctx, uint8_t*) {
     if (ctx.eax != 0x4CE4) return;
-    ctx.eax = 0x18 + 0x4CCC * kPoolScale;
+    ctx.eax = 0x18 + 0x4CCC * kBufferScale;
     g_big = true;
     LOGR("ta: the figure vertex pool made %ux the console's size (#127)", kPoolScale);
 }
@@ -72,7 +82,7 @@ void TA_PoolIndexSize(X86Context& ctx, uint8_t*) {
 void TA_PoolStreamSize(X86Context& ctx, uint8_t*) {
     if (!g_big) return;
     uint32_t n = ::kernel::R32(ctx.esp);
-    if (n == 0x12000 || n == 0x6000 || n == 0xC000) ::kernel::W32(ctx.esp, n * kPoolScale);
+    if (n == 0x12000 || n == 0x6000 || n == 0xC000) ::kernel::W32(ctx.esp, n * kBufferScale);
 }
 // [[hook]] 0xD9731, 0xD9745: a range list, [esp] its ranges (100), [esp+4] the vertices or indices it covers
 void TA_PoolListSize(X86Context& ctx, uint8_t*) {

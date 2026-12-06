@@ -39,3 +39,11 @@ i127-dispel, i127-dispel2), one with second_core off, one on: the same result.
 - Range lists 0x177820(100 ranges, 0x1800 vertices) and (100, 0x2666 indices). No other code uses those sizes.
 - Fix (ta_vertexpool.cpp): all of it 3x when the index buffer comes from the general heap; the failures still logged.
   Unverified in play: if the log shows no "pool is full" lines before the spikes, the hypothesis is wrong.
+
+## Mumak / Shatter Armor (1.9.12 snapshot, 5 Dec 21:30)
+- Same pattern (a figure's spikes in the snapshot frame), and after it the battle's haze and lighting stay gone.
+  The -1 range also writes indices 2 bytes before the index data (into its 0x18-byte header) and vertices 12, 4 and
+  8 bytes before the three streams: lasting damage outside the pool, which fits the lost lighting.
+- 0xE7B60 (free) ignores a start it doesn't find in use. So a failed request now gets "the spill": one more pool's
+  worth of buffer after the 3x the lists cover (buffers 4x, lists 3x). Overflowing models may share it and draw
+  wrong for a frame, but nothing outside the buffers is written.
