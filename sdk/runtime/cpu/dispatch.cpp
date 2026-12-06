@@ -120,6 +120,8 @@ uint32_t CallGuest(X86Context& ctx, uint32_t fn, const uint32_t* args, size_t co
         static std::atomic<int> told{0};
         if (told++ < 5) LOGR("lockstep: guest code %08X called from a thread outside the scheduler", fn);
     }
+    // the game's code one thread at a time (kernel/gate.h): a thread that doesn't hold the gate takes it for the call
+    kernel::gate::Scope gate;
     // the D3D and DirectSound hooks call this several times a draw: no heap, only the registers put back are kept
     struct {
         uint32_t eax, ecx, edx, ebx, esi, edi, ebp;

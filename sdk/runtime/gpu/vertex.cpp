@@ -1,7 +1,9 @@
 #include "gpu/vertex.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include <dxgiformat.h>
 
@@ -667,4 +669,36 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     return ok;
 }
 
+}  // namespace gpu
+
+namespace gpu {
+// a snapshot's draw line (frame.txt): where v0 comes from and the box its positions span, so a model drawn as spikes
+// shows which draws' vertices are out of place and where in the game's memory they are (GitHub #127, Dec 2026)
+std::string VertexSummary(const Assembled& a) {
+    const VertexElement& e = a.elements[0];
+    if (!((a.regs & 1) && e.buffer < a.buffer_count)) return {};
+    const VertexBuffer& b = a.buffers[e.buffer];
+    if (!b.src || !b.stride) return {};
+    char out[160];
+    uintptr_t base = reinterpret_cast<uintptr_t>(::kernel::g_base), p = reinterpret_cast<uintptr_t>(b.src);
+    uint32_t va = p >= base && p - base < 0x100000000ull ? uint32_t(p - base) : 0;
+    int n = std::snprintf(out, sizeof(out), " | v0 %08X stride %u fmt %u", va, b.stride, e.format);
+    bool f3 = e.format == DXGI_FORMAT_R32G32B32_FLOAT || e.format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+    if (f3 && b.bytes >= e.offset + 12u) {
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        uint32_t count = std::min<uint32_t>((b.bytes - e.offset - 12) / b.stride + 1, 65536), bad = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            float v[3];
+            std::memcpy(v, b.src + size_t(i) * b.stride + e.offset, 12);
+            for (int k = 0; k < 3; k++) {
+                if (!(v[k] == v[k]) || v[k] > 1e7f || v[k] < -1e7f) { bad++; break; }
+                lo[k] = std::min(lo[k], v[k]);
+                hi[k] = std::max(hi[k], v[k]);
+            }
+        }
+        std::snprintf(out + n, sizeof(out) - n, " box %.1f %.1f %.1f .. %.1f %.1f %.1f bad %u", lo[0], lo[1], lo[2], hi[0],
+                      hi[1], hi[2], bad);
+    }
+    return out;
+}
 }  // namespace gpu

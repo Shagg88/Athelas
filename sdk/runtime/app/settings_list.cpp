@@ -218,11 +218,8 @@ std::vector<cfg::Desc> SettingsList() {
                  "Controllers still play the game while another window is in front. Off: only the window in front "
                  "gets them, so pressing buttons in another program does nothing here.",
                  &s.background_input});
-    l.push_back({"system", "one_core", Type::Bool, "One processor core",
-                 "The game's own threads take turns on one processor core, as they did on the Xbox, instead of "
-                 "running side by side. A little slower. Try it if the game crashes at random on a Windows on ARM "
-                 "PC; read at start.",
-                 &s.one_core});
+    // [system] one_core is gone from the settings (Dec 2026): the game's code now runs one thread at a time by
+    // itself (kernel/gate.h) and everything else on every core; an old value in a settings file is ignored
     l.push_back({"system", "fast_forward_speed", Type::Int, "Fast forward speed",
                  "How many times faster the game runs while you hold F9 (in the game window). The sound is off while "
                  "it's held. Nothing changes unless you press it.",

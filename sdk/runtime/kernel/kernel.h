@@ -9,6 +9,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+
+#include "kernel/gate.h"
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -217,6 +219,7 @@ void ReleaseDispatchOnExit();        // a thread ending while it holds g_dispatc
 void WarnIfWaitingAtDispatch();
 bool AtDispatchLevel();              // the calling thread's IRQL is DISPATCH_LEVEL or above (lockstep: it keeps the turn)      // a wait while holding it (logged: it holds every other raise up)
 struct Blocking {
+    gate::Away away;  // the gate given up for the wait (gate.h), taken back after
     Blocking() {
         WarnIfWaitingAtDispatch();
         if (g_blocking) g_blocking(false);

@@ -270,6 +270,7 @@ void StartHostThread(const char* name, std::function<void(X86Context&)> fn) {
     ls::Part* part = ls::g_on ? ls::Register(name) : nullptr;  // lockstep: it runs guest code, so it takes turns
     Spawn([t, fn, n, part] {
         t_current = t;
+        gate::t_interrupt = true;  // its game code (DPCs, callbacks) comes before the guest threads' (gate.h)
         NameHostThread(n.c_str());
         X86Context ctx;
         InitContext(*t, ctx);
@@ -283,6 +284,7 @@ void StartHostThread(const char* name, std::function<void(X86Context&)> fn) {
 
 void ExitThread(uint32_t code) {
     ReleaseDispatchOnExit();
+    gate::Release();  // ::ExitThread runs no destructors (CallGuest's gate::Scope)
     Thread* t = Current();
     if (t) {
         LOGI("thread %X exits with %08X", t->id, code);
@@ -319,6 +321,7 @@ void SuspendPoint() {
         ls::Block([&] { return t->suspend.load() <= 0; });
         return;
     }
+    gate::Away away;  // suspended: the others run (gate.h)
     std::unique_lock<std::mutex> lock(t->apc_lock);
     t->resume_cv.wait(lock, [&] { return t->suspend.load() <= 0; });
 }

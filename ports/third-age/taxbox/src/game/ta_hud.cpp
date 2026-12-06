@@ -13,6 +13,7 @@
 
 #include "app/app.h"
 #include "gpu/backend.h"
+#include "gpu/common.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 
@@ -80,11 +81,16 @@ bool Place2D(const gpu::State& s, float x0, float x1, float y0, float y1, float&
     bool textured = s.textures[0] && gpu::Describe(s.textures[0], d);
     // a vertex program's 2D piece (gpu::g_ortho_place_programs): the HUD's and menus' pictures, bars and highlights
     bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
+    // the minimap's dark backing (GitHub #119, 1.9.12's snapshot): an untextured quad as wide as the screen, turned
+    // with the map, clipped to the map's circle by the depth its mask wrote just before (a depth test other than
+    // ALWAYS). Left wide, its turned edge crossed the circle at some angles and cut the backing off; it moves with
+    // the map. A fade or a full-screen overlay doesn't test against depth like that.
+    bool masked = s.rs[gpu::kRsZEnable] && gpu::SimpleState(s, gpu::kMZFunc) != 0x207 && !tall;
     if (!textured) {  // untextured: fades, flat overlays
-        if (spans) return false;
+        if (spans && !masked) return false;
         // hud_edges in play: the fixed pipeline's flat overlays as before (review, 1.7.6); a program's (a bar, a
         // highlight band) is a HUD piece and moves with its group below
-        if (edges && !program) return false;
+        if (edges && !program && !masked) return false;
         if (!edges) {
             // the same shape as the textured pieces they sit behind: menus up to 21:9, the HUD 4:3 (#37)
             a = (ta::InMenus() ? std::min(frame, 21.0f / 9.0f) : 4.0f / 3.0f) / frame;

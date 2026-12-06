@@ -336,3 +336,47 @@ call = "TA_ReadDone"
 at = 0x00100E40            # finished after its stream was stopped (slot emptied) is dropped (GitHub #40,
 call = "TA_StreamReadDone" # ta_readdone.cpp)
 on_true = 0x00100F09
+
+[[hook]]                   # the shared figure vertex pool gave no range (-1): logged (#127, ta_vertexpool.cpp)
+at = 0x0001F312
+call = "TA_PoolRangeA"
+
+[[hook]]
+at = 0x0001F31E
+call = "TA_PoolRangeB"
+
+[[hook]]                   # the shared figure vertex pool made larger (#127, ta_vertexpool.cpp): its index buffer,
+at = 0x000D9502            # then its six streams and two range lists (only when the index buffer was made larger)
+call = "TA_PoolIndexSize"
+
+[[hook]]
+at = 0x000D9558
+call = "TA_PoolStreamSize"
+
+[[hook]]
+at = 0x000D95AB
+call = "TA_PoolStreamSize"
+
+[[hook]]
+at = 0x000D9600
+call = "TA_PoolStreamSize"
+
+[[hook]]
+at = 0x000D9653
+call = "TA_PoolStreamSize"
+
+[[hook]]
+at = 0x000D96A8
+call = "TA_PoolStreamSize"
+
+[[hook]]
+at = 0x000D96FB
+call = "TA_PoolStreamSize"
+
+[[hook]]
+at = 0x000D9731
+call = "TA_PoolListSize"
+
+[[hook]]
+at = 0x000D9745
+call = "TA_PoolListSize"

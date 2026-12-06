@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <atomic>
 #include <array>
 #include <cstdint>
@@ -54,6 +55,9 @@ struct Assembled {
     int32_t base_vertex = 0;
     std::array<std::vector<uint8_t>, 16> gathered;  // raw vertices copied in draw order when the indices are sparse
 };
+
+// frame.txt: v0's address and the box its positions span (vertex.cpp)
+std::string VertexSummary(const Assembled& a);
 
 // the FVF bits translated to the register layout the XDK's declarations use
 void FvfInputs(uint32_t fvf, VertexShader& out);

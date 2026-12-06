@@ -100,6 +100,7 @@ inline uint32_t Call(X86Context& ctx, uint32_t fn, const Map& m, std::initialize
     static uint32_t fn(X86Context& ctx, const A& a);     \
     X86_FUNC(guest) {                                    \
         (void)base;                                      \
+        ::kernel::gate::Boundary();                      \
         A args{ctx};                                     \
         ::core::StateChanged();                          \
         uint32_t r = fn(ctx, args);                      \
@@ -131,6 +132,7 @@ inline uint32_t Call(X86Context& ctx, uint32_t fn, const Map& m, std::initialize
     X86_EXTERN_FUNC(orig);                           \
     static void fn(X86Context& ctx, const A& a);     \
     X86_FUNC(guest) {                                \
+        ::kernel::gate::Boundary();                  \
         ::core::StateChanged();                      \
         fn(ctx, A{ctx});                             \
         orig(ctx, base);                             \

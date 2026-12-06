@@ -3749,6 +3749,7 @@ void D3D12Backend::CaptureDraw(const State& s, uint32_t prim, uint32_t count, co
 
 // small draws: their inputs and constants; then ends the draw's line
 void D3D12Backend::EndDrawCapture(const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
+    fputs(VertexSummary(a).c_str(), cap_);
     if (count <= kQuadVertices) CaptureInputs(s, a, c);
     fputc('\n', cap_);
 }
