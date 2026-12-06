@@ -341,6 +341,8 @@ private:
     void StartCapture();
     void FinishCapture(const Surface& front);
     void CapStep(const Surface& rt);
+    static constexpr uint32_t kCapStepDraws = 64, kCapSteps = 24;  // pictures within one target (CapStep)
+    uint32_t cap_step_at_ = ~0u, cap_steps_ = 0;
     // view (in layout) shrunk to w x h, colour times mul, written as name.bmp; the GPU waited for (captures only)
     void CapSave(VkImageView view, VkImageLayout layout, uint32_t src_w, uint32_t src_h, uint32_t w, uint32_t h,
                  float mul, const char* name, bool point = false);
@@ -5739,6 +5741,8 @@ void VkBackend::StartCapture() {
     cap_dir_ = NewCaptureDir();
     cap_ = _wfopen((cap_dir_ / "frame.txt").c_str(), L"w");
     cap_i_ = cap_rt_ = 0;
+    cap_step_at_ = ~0u;
+    cap_steps_ = 0;
     cap_seen_.clear();
     cap_sh_.clear();
     cap_tex_.clear();
@@ -5764,7 +5768,22 @@ void VkBackend::FinishCapture(const Surface& front) {
 // the frame moves to another target: save the one it leaves
 void VkBackend::CapStep(const Surface& rt) {
     uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
-    if (d == cap_rt_) return;
+    if (d == cap_rt_) {
+        // within one target: a small picture every kCapStepDraws draws, as Direct3D 12 (#104)
+        if (d && cap_i_ && cap_i_ % kCapStepDraws == 0 && cap_i_ != cap_step_at_ && cap_steps_ < kCapSteps) {
+            auto it = targets_.find(TargetKey(d, false));
+            if (it != targets_.end() && it->second.image && !it->second.depth) {
+                Target& t = it->second;
+                char name[40];
+                snprintf(name, sizeof(name), "step_%04u_%08X", cap_i_, d);
+                ToLayout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                CapSave(t.view, t.layout, t.w, t.h, std::max(t.gw / 2, 1u), std::max(t.gh / 2, 1u), 1.0f, name);
+                cap_steps_++;
+            }
+            cap_step_at_ = cap_i_;
+        }
+        return;
+    }
     char name[32];
     auto it = targets_.find(TargetKey(cap_rt_, false));
     if (cap_rt_ && it != targets_.end()) {
@@ -5875,6 +5894,11 @@ void VkBackend::CaptureDraw(const State& s, uint32_t prim, uint32_t count, const
         if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d)) continue;
         fprintf(cap_, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height, sb[i].target ? " target" : "",
                 sb[i].view ? "" : " unbound");
+        // how it is read, as Direct3D 12's capture (#104)
+        const auto& ts = s.tss[size_t(i)];
+        fprintf(cap_, " addr %u %u %u border %08X filter %u %u %u%s", ts[kTssAddressU], ts[kTssAddressV],
+                ts[kTssAddressW], ts[kTssBorderColor], ts[kTssMinFilter], ts[kTssMagFilter], ts[kTssMipFilter],
+                info[i].shadow ? " compare" : "");
         if (sb[i].view && !sb[i].target && info[i].kind == kTex2D && cap_seen_.insert(d.data).second)
             cap_tex_.push_back({sb[i].view, sb[i].layout, d.data, d.width, d.height, std::max(sb[i].host_w, 1u),
                                 std::max(sb[i].host_h, 1u)});

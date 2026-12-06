@@ -693,6 +693,8 @@ private:
                                   uint32_t h, const ShrinkOptions& o = {});
     bool ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
     void CapStep(const Surface& rt);
+    static constexpr uint32_t kCapStepDraws = 64, kCapSteps = 24;  // pictures within one target (CapStep)
+    uint32_t cap_step_at_ = ~0u, cap_steps_ = 0;
     // a resource CapSave shrinks to w x h and writes, in state *state, colour times mul
     struct CapImage {
         ID3D12Resource* res;
@@ -3633,6 +3635,12 @@ void D3D12Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
         bool tg = targets_.count(SizedTargetKey(d.data, Format(d.format).depth, d.width, d.height));
         fprintf(cap_, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height, tg ? " target" : "",
                 res ? "" : " unbound");
+        // how it is read: address u v w (1 wrap, 2 mirror, 3 clamp, 4 border, 5 clamp to edge), border colour,
+        // filters min mag mip, and whether it is read as a depth comparison (#104)
+        const auto& ts = s.tss[size_t(i)];
+        fprintf(cap_, " addr %u %u %u border %08X filter %u %u %u%s", ts[kTssAddressU], ts[kTssAddressV],
+                ts[kTssAddressW], ts[kTssBorderColor], ts[kTssMinFilter], ts[kTssMagFilter], ts[kTssMipFilter],
+                stages.info[i].shadow ? " compare" : "");
         if (res && !tg && stages.info[i].kind == kTex2D && cap_seen_.insert(d.data).second) {
             cap_tex_.push_back({res, stages.sv[i].Format, d.data, d.width, d.height});
         }
@@ -4464,6 +4472,8 @@ void D3D12Backend::StartCapture() {
     cap_dir_ = NewCaptureDir();
     cap_ = _wfopen((cap_dir_ / "frame.txt").c_str(), L"w");
     cap_i_ = cap_rt_ = 0;
+    cap_step_at_ = ~0u;
+    cap_steps_ = 0;
     cap_seen_.clear();
     cap_sh_.clear();
 }
@@ -5723,7 +5733,24 @@ void D3D12Backend::CapSave(Target& t, const char* name) {
 // the frame moves to another target: save the one it leaves
 void D3D12Backend::CapStep(const Surface& rt) {
     uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
-    if (d == cap_rt_) return;
+    if (d == cap_rt_) {
+        // within one target: a small picture every kCapStepDraws draws, so a snapshot shows which draws make a wrong
+        // patch appear (#104: the grey rectangles come from one pass among 784 draws into the same target)
+        if (d && cap_i_ && cap_i_ % kCapStepDraws == 0 && cap_i_ != cap_step_at_ && cap_steps_ < kCapSteps) {
+            auto it = targets_.find(TargetMapKey(d, false));
+            if (it != targets_.end() && !it->second.depth) {
+                Target& t = it->second;
+                ReadyRes(t);
+                char name[40];
+                snprintf(name, sizeof(name), "step_%04u_%08X", cap_i_, d);
+                CapSave({.res = t.res.Get(), .state = &t.state, .fmt = t.fmt, .w = std::max(t.gw / 2, 1u),
+                         .h = std::max(t.gh / 2, 1u), .mul = t.range}, name);
+                cap_steps_++;
+            }
+            cap_step_at_ = cap_i_;
+        }
+        return;
+    }
     auto it = targets_.find(TargetMapKey(cap_rt_, false));
     if (cap_rt_ && it != targets_.end()) {
         char name[32];

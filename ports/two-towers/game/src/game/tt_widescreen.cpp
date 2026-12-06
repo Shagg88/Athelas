@@ -25,11 +25,18 @@
 #include "kernel/kernel.h"
 #include "xdk/hle.h"
 
-namespace tt { void FreeCamProjection(float fov, float aspect, float zn, float zf); }  // tt_freecam.cpp
+namespace tt {
+void FreeCamProjection(float fov, float aspect, float zn, float zf);  // tt_freecam.cpp
+bool InMenus();                                                      // tt_extras.cpp
+}
 
 X86_EXTERN_FUNC(__imp__sub_0004E890);
 X86_FUNC(sub_0004E890) {
-    if (app::Widescreen()) {
+    // Not in the front end and the screens between levels (#111): the mission select's map is a picture stretched to
+    // the screen, and the glyphs, stars and labels on it are 3D quads drawn through this projection. Widened, they
+    // were pulled toward the middle by 4:3 / 16:9 (a lit star at x 60 of 640 landed at 125, measured in the 1.9.9
+    // snapshot) and sat off their marks. At the original aspect they stretch with the map, as on a widescreen TV
+    if (app::Widescreen() && !tt::InMenus()) {
         uint32_t at = ctx.esp + 8;  // aspect
         float aspect;
         std::memcpy(&aspect, ::kernel::HostPtr(at), 4);

@@ -245,6 +245,11 @@ void Snapshot() {
     }
     input::LogSnapshot();
     dsound::LogSnapshot();
+    // the next 20 seconds: what each frame does to surfaces other than the screen (draws into targets, clears, copies,
+    // locks), so a snapshot taken just before a page turn shows how the page gets its picture (#122)
+    gpu::g_trace_targets_until = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch()).count() + 20000;
+    LOGI("trace: surfaces, for the next 20 seconds (one line per frame that draws to anything but the screen)");
     WriteMemory(dir / "memory (game).bin", false);
     WriteMemory(dir / "memory (full).bin", true);
     // the full memory (tens of MB) is kept in the newest two snapshots only

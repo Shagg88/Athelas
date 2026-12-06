@@ -591,6 +591,11 @@ HLE_STDCALL(D3DDevice_Release, 0) { return 1; }
 
 // synchronisation, the renderer never runs behind
 
+namespace trace {  // the snapshot's surface trace, below
+bool On();
+void Lock(uint32_t res);
+}  // namespace trace
+
 HLE_STDCALL(D3D_BlockOnResource, 1) {
     uint32_t res = a[0];
     if (res && g_backend) {
@@ -623,6 +628,7 @@ HLE_STDCALL(D3D_BlockOnResource, 1) {
             g_backend->WaitResource(res);
         }
     }
+    if (gpu::g_trace_targets_until.load(std::memory_order_relaxed) && trace::On()) trace::Lock(res);
     gpu::MarkDirty(res);
     return 0;
 }
@@ -836,6 +842,80 @@ void LockstepFramePace() {
 }
 }  // namespace
 
+// the snapshot's surface trace (gpu::g_trace_targets_until): what each frame did to surfaces other than the screen,
+// one log line a frame, written at Swap
+namespace trace {
+std::mutex g_lock;
+std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_draws;  // (target, first texture) -> draws
+std::map<uint32_t, uint32_t> g_clears, g_locks;
+std::string g_copies;
+int g_lines = 0;
+constexpr int kMaxLines = 3000;
+bool On() {
+    int64_t until = gpu::g_trace_targets_until.load(std::memory_order_relaxed);
+    if (!until) return false;
+    int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now < until && g_lines < kMaxLines) return true;
+    gpu::g_trace_targets_until = 0;
+    LOGI("trace: surfaces, off again");
+    return false;
+}
+uint32_t Data(const gpu::Surface& su) { return su.header ? mem::VirtualFromPhysical(su.data) : 0; }
+uint32_t TexData(uint32_t res) { return res ? mem::VirtualFromPhysical(R32(res + 4)) : 0; }
+void Draw(const gpu::State& st) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_draws[{Data(st.rt), TexData(st.textures[0])}]++;
+}
+void Clear(const gpu::State& st) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_clears[Data(st.rt)]++;
+}
+void Lock(uint32_t res) {
+    // pictures only (D3DCOMMON type: 4 texture, 5 surface); vertex buffers are locked every frame
+    uint32_t type = res ? (R32(res) >> 16) & 7 : 0;
+    if (type != 4 && type != 5) return;
+    std::lock_guard<std::mutex> l(g_lock);
+    g_locks[TexData(res)]++;
+}
+void Copy(const gpu::Surface& src, const gpu::Surface& dst, uint32_t count) {
+    char b[64];
+    std::snprintf(b, sizeof(b), " %08X>%08X(%u)", Data(src), Data(dst), count);
+    std::lock_guard<std::mutex> l(g_lock);
+    if (g_copies.size() < 600) g_copies += b;
+}
+// at Swap: the frame's line (only frames that did something other than draw to the screen it shows)
+void Frame(uint32_t screen) {
+    std::lock_guard<std::mutex> l(g_lock);
+    std::string line;
+    char b[64];
+    for (auto& [k, n] : g_draws) {
+        if (k.first == screen) continue;
+        std::snprintf(b, sizeof(b), " %08X<-%08X x%u", k.first, k.second, n);
+        line += b;
+    }
+    uint32_t to_screen = 0;
+    for (auto& [k, n] : g_draws) if (k.first == screen) to_screen += n;
+    std::string rest;
+    for (auto& [d, n] : g_clears) { std::snprintf(b, sizeof(b), " %08X x%u", d, n); rest += b; }
+    std::string locks;
+    for (auto& [d, n] : g_locks) { std::snprintf(b, sizeof(b), " %08X x%u", d, n); locks += b; }
+    if (line.size() > 600) line = line.substr(0, 600) + " ...";
+    if (locks.size() > 300) locks = locks.substr(0, 300) + " ...";
+    if (!line.empty() || !rest.empty() || !locks.empty() || !g_copies.empty()) {
+        LOGI("trace: frame %llu: screen %08X %u draws | into targets:%s | clears:%s | copies:%s | locks:%s",
+             (unsigned long long)g_presents, screen, to_screen, line.empty() ? " -" : line.c_str(),
+             rest.empty() ? " -" : rest.c_str(), g_copies.empty() ? " -" : g_copies.c_str(),
+             locks.empty() ? " -" : locks.c_str());
+        g_lines++;
+    }
+    g_draws.clear();
+    g_clears.clear();
+    g_locks.clear();
+    g_copies.clear();
+}
+}  // namespace trace
+
 HLE_STDCALL(D3DDevice_Swap, 1) {
     kernel::Blocking told;  // the game told on its own thread, before and after (kernel::g_blocking)
     app::SplashFirstFrame();
@@ -867,6 +947,9 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     DeviceLock lock;
     g_presents++;
     gpu::NoteFrame();  // the snapshot's frame times
+    if (gpu::g_trace_targets_until.load(std::memory_order_relaxed)) {
+        if (trace::On()) trace::Frame(trace::Data(SurfaceOf(g_buffers[1])));
+    }
     // the snapshot's full logging ends after its frames (app main.cpp Snapshot put the level up)
     if (int f = gpu::g_snapshot_frames.load(); f > 0 && gpu::g_snapshot_frames.compare_exchange_strong(f, f - 1) && f == 1)
         app::SnapshotDone();
@@ -933,12 +1016,15 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
 HLE_STDCALL(D3DDevice_Clear, 6) {
     DeviceLock lock;
     const uint8_t* rects = a[0] && a[1] ? static_cast<const uint8_t*>(HostPtr(a[1])) : nullptr;
+    if (gpu::g_trace_targets_until.load(std::memory_order_relaxed) && trace::On()) trace::Clear(g_state);
     if (g_backend) g_backend->Clear(g_state, a[0], rects, a[2], a[3], ArgF(a, 4), a[5]);
     return 0;
 }
 
 HLE_STDCALL(D3DDevice_CopyRects, 5) {
     DeviceLock lock;
+    if (gpu::g_trace_targets_until.load(std::memory_order_relaxed) && trace::On())
+        trace::Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2]);
     if (g_backend) g_backend->Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2], a[1], a[4]);
     return 0;
 }
@@ -1493,6 +1579,7 @@ static bool HiddenDraw() {
 }
 void BackendDraw(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (HiddenDraw()) return;
+    if (gpu::g_trace_targets_until.load(std::memory_order_relaxed) && trace::On()) trace::Draw(g_state);
     if (d3d::g_guest_draw) d3d::g_guest_draw(g_state);
     core::t_draw_thread = true;  // both ways: the threaded renderer sends only draw data while the count stands still
     if (RenderThread()) {

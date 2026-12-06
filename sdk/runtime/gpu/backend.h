@@ -127,6 +127,10 @@ std::vector<float> RecentFrameTimes();
 inline std::mutex g_snapshot_m;
 inline std::filesystem::path g_snapshot_dir;
 inline std::filesystem::path g_snapshot_recent_dir;   // \: the last seconds' pictures go here (backends take it)
+// \: for the next seconds every frame logs what it did to surfaces other than the screen: draws and clears into each
+// target (with the first texture read), copies between surfaces and the CPU's locks (#122: what a page turn does to
+// The Fellowship of the Ring's journal pages). The steady clock's ms until then, 0 when off (xdk/d3d8.cpp)
+inline std::atomic<int64_t> g_trace_targets_until{0};
 // set by a game: where kMovieFit's window sits, its bottom edge as a share of the frame's height (0: centred). A
 // movie whose picture runs lower than a film's bars (a logo with a line of text at the bottom) keeps that line.
 inline std::atomic<float> g_movie_fit_bottom{0.0f};
