@@ -454,6 +454,8 @@ private:
         uint32_t levels = 1, host_w = 0, host_h = 0;
         uint64_t sig = 0, frame = 0, palette = 0;
         uint64_t seen_epoch = 0, whole_until = 0;  // locked or changed after its first upload: hashed whole for a while (#122)
+        uint64_t chk_epoch = 0;  // the lock epoch at the last check (re-checked within a frame, as Direct3D 12)
+        bool rewritten = false;  // seen rewritten between two draws of a frame: checked whole on every draw
         bool whole_last = false;  // its signature was made whole
         // a texture pack's file drawn in its place (TexturePack): its view, owned by pack_cache_ or by own below
         VkImageView repl = VK_NULL_HANDLE;
@@ -656,6 +658,8 @@ private:
     bool render_ms_ = false;
     bool rendering_ = false;
     uint64_t presents_ = 0;
+    bool draw_rewritten_ = false;  // this draw bound a texture checked on every draw (no repeat after it)
+    float last_pa_ = 1.0f, last_pb_ = 0.0f;  // the last draw's sideways move (g_ortho_place)
     // render scale ([display] render_percent of the window's height), wider by xmul_ for a game with wide targets
     float scale_ = 1.0f, xmul_ = 1.0f;
     uint32_t guest_w_ = 640, guest_h_ = 480;
@@ -2542,6 +2546,22 @@ void VkBackend::ClearInto(const State& s, Target* rt, Target* ds, bool ms, uint3
         } else {
             const Viewport& v = s.viewport;
             add(int32_t(v.x), int32_t(v.y), int32_t(v.x + v.w), int32_t(v.y + v.h));
+            // a box smaller than the target, cleared between 2D draws moved sideways for widescreen: moved with them,
+            // as Direct3D 12 (#119)
+            if (!rs.empty() && (last_pa_ != 1.0f || last_pb_ != 0.0f)) {
+                VkRect2D& r = rs.back().rect;
+                int32_t W = int32_t(t.w), x0 = r.offset.x, x1 = r.offset.x + int32_t(r.extent.width);
+                if (x0 > 0 || x1 < W) {
+                    auto move = [&](int32_t x) {
+                        return int32_t(((float(x) / float(W) * 2 - 1) * last_pa_ + last_pb_ + 1) * 0.5f * float(W));
+                    };
+                    int32_t m0 = std::clamp(std::min(move(x0), move(x1)), 0, W),
+                            m1 = std::clamp(std::max(move(x0), move(x1)), 0, W);
+                    r.offset.x = m0;
+                    r.extent.width = uint32_t(std::max(m1 - m0, 0));
+                    if (!r.extent.width) rs.pop_back();
+                }
+            }
         }
     };
     build(*size);
@@ -3209,11 +3229,21 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         tx.host_w = w;
         tx.host_h = h;
     }
-    // change check once per frame: lock epochs plus the bytes (fonts the CPU draws into, hashed whole)
-    if (tx.frame != presents_ + 1 || !same || tx.palette != pal_hash) {
+    // change check once per frame: lock epochs plus the bytes (fonts the CPU draws into, hashed whole); and again within
+    // the frame after every lock, and on every draw for a picture seen rewritten within a frame or drawn off screen,
+    // up to 256 KB (Crimson Skies' sdk patches 0007, 0015 and 0016; #122, as Direct3D 12)
+    uint32_t total = TotalSize(d);
+    const uint64_t chk_epoch = DirtyEpoch(d.data);
+    uint32_t rw = 0, rh = 0;
+    if (s.rt.header) SurfaceSize(s.rt, rw, rh);
+    const bool offscreen = s.rt.header && (rw != guest_w_ || rh != guest_h_) && total <= (1u << 20);
+    const bool every_draw = same && total <= (256u << 10) && (tx.rewritten || offscreen);
+    if (every_draw) draw_rewritten_ = true;
+    if (tx.frame != presents_ + 1 || !same || tx.palette != pal_hash || tx.chk_epoch != chk_epoch || every_draw) {
+        const bool again = tx.frame == presents_ + 1 && same && tx.palette == pal_hash;
+        tx.chk_epoch = chk_epoch;
         tx.frame = presents_ + 1;
         tx.palette = pal_hash;
-        uint32_t total = TotalSize(d);
         const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
         bool font_cache = (d.format == 0x19 || d.format == 0x1F) && total <= (1u << 20);
         // a texture the CPU changes is hashed whole too, up to 4 MB (as the Direct3D 12 renderer, #122)
@@ -3221,12 +3251,16 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         // locked again after its first upload: for the next 2 seconds or so every byte is compared
         if (same && tx.sig && epoch != tx.seen_epoch) tx.whole_until = presents_ + 240;
         tx.seen_epoch = epoch;
-        bool whole = font_cache || (presents_ < tx.whole_until && total <= (4u << 20));
+        bool whole = font_cache || offscreen || tx.rewritten || (presents_ < tx.whole_until && total <= (4u << 20));
         uint64_t sig = (whole ? Hash(p, total, total) ^ 0x5A17ull : MemSig(d.data, total)) ^ epoch ^ pal_hash;
         // and a change the sample caught keeps it compared whole as well (the rest of the writes follow); not a
         // change of the way it's compared alone
         if (same && tx.sig && sig != tx.sig && whole == tx.whole_last && !font_cache) tx.whole_until = presents_ + 240;
         tx.whole_last = whole;
+        if (again && sig != tx.sig && !tx.rewritten && total <= (256u << 10)) {
+            tx.rewritten = true;
+            LOG_FIRST(16, "vulkan: texture %08X rewritten within a frame: checked on every draw from now on", d.data);
+        }
         if (sig != tx.sig || !same) {
             tx.sig = UploadTexture(tx, p, pal_va ? colours : nullptr) ? sig : 0;  // a failed one is tried again
         }
@@ -3885,6 +3919,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             pb = 0.0f;
         }
     }
+    last_pa_ = pa;  // for a clear of the viewport that follows (ClearInto, #119)
+    last_pb_ = pb;
     // room for the draw's constants and vertices: a full ring is finished and started over first
     // (and a descriptor set pool about to run out the same way)
     Room(1);
@@ -3938,6 +3974,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
 
     // stage textures (uploads and copies end the rendering), then the pixel shader made for them
     StageBind sb[4];
+    draw_rewritten_ = false;
     TexInfo info[4];
     for (int i = 0; i < 4; i++) BindTexture(s, i, rt, ds, sb[i], info[i]);
     // a texture pack's picture can fill much of the ring: the next ring now (D11), while nothing of this draw's own
@@ -4236,7 +4273,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     // what the next draw in the same state can draw with (the pipeline already holds the vertex layout; the
     // constants depend on the vertices only through the 2D placement, compared as Direct3D 12 does)
     {
-        rep_.ok = true;
+        rep_.ok = !draw_rewritten_;  // not after a texture checked on every draw (patch 0016)
         rep_.place_a = pa;
         rep_.place_b = pb;
         rep_.rt = rt;

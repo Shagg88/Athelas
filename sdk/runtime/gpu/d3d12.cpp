@@ -312,6 +312,10 @@ struct Tex {
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
     uint64_t seen_epoch = 0, whole_until = 0;  // locked or changed after its first upload: hashed whole for a while (#122)
+    // checked again within a frame (Crimson Skies' patches 0007 and 0015, for #122): the lock epoch at the last check,
+    // and whether it was ever seen rewritten between two draws of one frame (then checked whole on every draw)
+    uint64_t chk_epoch = 0;
+    bool rewritten = false;
     bool whole_last = false;  // its signature was made whole
     uint8_t flags = 0;  // Extension::Decoded's
     // a texture pack's file drawn in its place (TexturePack), shared by every texture with the same contents
@@ -810,6 +814,7 @@ private:
     // texture_dump writes
     pack::Library pack_lib_;
     float place_a_ = 1.0f, place_b_ = 0.0f;  // this draw's sideways move (g_ortho_place)
+    bool draw_rewritten_ = false;  // this draw bound a texture checked on every draw: no repeat after it (patch 0016)
     std::unordered_map<uint64_t, PackTex> pack_cache_;
     std::unordered_set<uint64_t> hud_logged_;  // textures already named as drawn in 2D
     std::unordered_set<uint64_t> dumped_;
@@ -3103,8 +3108,21 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     uint32_t total = TotalSize(d);
     bool same = SameTexture(tx, d);
     if (!same && !CreateTexture(tx, d, fi, key)) return nullptr;
-    // cheap change check once per frame: lock epochs plus a sample of the bytes
-    if (tx.frame != presents_ + 1 || !same || tx.palette != palette.hash) {
+    // cheap change check once per frame: lock epochs plus a sample of the bytes. And again within the frame (from
+    // Crimson Skies' recomp, its sdk patches 0007, 0015 and 0016): after every lock, and on every draw for a picture
+    // seen rewritten between two draws of one frame, or one drawn off screen (render to texture), up to 256 KB. The
+    // Fellowship of the Ring draws its journal's text lines from small pictures it rewrites between the draws of a
+    // page turn (#122: the 1.9.11 trace drew 83C75800 twice in one frame); checked once a frame, the second line was
+    // drawn with the first one's words
+    const uint64_t chk_epoch = DirtyEpoch(d.data);
+    uint32_t rw = 0, rh = 0;
+    if (s.rt.header) SurfaceSize(s.rt, rw, rh);
+    const bool offscreen = s.rt.header && (rw != guest_w_ || rh != guest_h_) && total <= (1u << 20);
+    const bool every_draw = same && total <= (256u << 10) && (tx.rewritten || offscreen);
+    if (every_draw) draw_rewritten_ = true;  // no repeat of this draw's state for the next one (patch 0016)
+    if (tx.frame != presents_ + 1 || !same || tx.palette != palette.hash || tx.chk_epoch != chk_epoch || every_draw) {
+        const bool again = tx.frame == presents_ + 1 && same && tx.palette == palette.hash;
+        tx.chk_epoch = chk_epoch;
         tx.frame = presents_ + 1;
         tx.palette = palette.hash;
         const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
@@ -3113,6 +3131,10 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
         // draws letters into with the CPU, a few bytes at a time, which the sampled signature missed (The Third Age's
         // menus: every word on a 512 x 512 LIN_A8 page, written after its first upload, so no text showed)
         bool font_cache = (d.format == 0x19 || d.format == 0x1F) && total <= (1u << 20);
+        // a picture drawn into a surface other than the frame (render to texture), or seen rewritten within a frame, is
+        // compared whole: The Fellowship of the Ring draws each line of its quest journal's text into small pictures
+        // with the CPU, then onto the page targets as a page turns, reusing the same pictures; sampled, a line
+        // rewritten with other words often looked unchanged and the new page got the old page's text (#122)
         // a texture the CPU changes (locked, or seen to change after its first upload) is hashed whole too, up to 4 MB:
         // the sampled signature missed text the game writes into its pictures a few letters at a time after the lock
         // (The Fellowship of the Ring's quest journal: its 512 x 512 pages kept old text and tick boxes, #122)
@@ -3120,13 +3142,17 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
         // locked again after its first upload: for the next 2 seconds or so every byte is compared
         if (same && tx.sig && epoch != tx.seen_epoch) tx.whole_until = presents_ + 240;
         tx.seen_epoch = epoch;
-        bool whole = font_cache || (presents_ < tx.whole_until && total <= (4u << 20));
+        bool whole = font_cache || offscreen || tx.rewritten || (presents_ < tx.whole_until && total <= (4u << 20));
         uint64_t sig = (whole ? Hash(p, total, total) ^ 0x5A17ull : SigCounted(d.data, total)) ^ epoch ^ palette.hash;
         // and a change the sample caught keeps it compared whole as well (the rest of the writes follow); not a
         // change of the way it's compared alone
         if (same && tx.sig && sig != tx.sig && whole == tx.whole_last && !font_cache) tx.whole_until = presents_ + 240;
         tx.whole_last = whole;
         g_perf.sig += PerfMs(perf_t);
+        if (again && sig != tx.sig && !tx.rewritten && total <= (256u << 10)) {
+            tx.rewritten = true;
+            LOG_FIRST(16, "d3d12: texture %08X rewritten within a frame: checked on every draw from now on", d.data);
+        }
         if (sig != tx.sig || !same) {
             PerfScope perf_up{g_perf.texup};
             g_perf.texups++;
@@ -3336,6 +3362,7 @@ void D3D12Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawSh
 }
 
 bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& stages) {
+    draw_rewritten_ = false;
     auto perf_t = DrawClock::now();
     draw_rt_ = bound_rt_;
     draw_ds_ = bound_ds_;
@@ -4155,7 +4182,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // geometry: starts a run the next draws in the same state may join
     BatchGeometry(a);
     g_perf.d_geo += std::chrono::duration<double, std::milli>(DrawClock::now() - t4).count();
-    rep_.ok = true;
+    // after a draw that read a texture checked on every draw, the next one binds its textures again (patch 0016)
+    rep_.ok = !draw_rewritten_;
     rep_.frame = frame_;
     rep_.dyn_gen = dyn_.gen;
     rep_.res_gen = res_gen_;
@@ -4190,7 +4218,20 @@ void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, st
         }
     } else {
         const auto& v = s.viewport;
-        rs.push_back(ScaledRect(t, int(v.x), int(v.y), int(v.x + v.w), int(v.y + v.h)));
+        D3D12_RECT r = ScaledRect(t, int(v.x), int(v.y), int(v.x + v.w), int(v.y + v.h));
+        // a box smaller than the target cleared between 2D draws moved sideways for widescreen moves with them, as
+        // their scissor does (#119: The Third Age clears the minimap's depth in the minimap's box, draws the disc into
+        // depth, then the map and its dark backing against it; the moved disc's left part lay outside the cleared box
+        // and the backing vanished there)
+        bool part = r.left > 0 || r.right < LONG(t.w);
+        if (part && (place_a_ != 1.0f || place_b_ != 0.0f)) {
+            float W = float(t.w);
+            auto move = [&](LONG x) { return LONG(((float(x) / W * 2 - 1) * place_a_ + place_b_ + 1) * 0.5f * W); };
+            LONG m0 = move(r.left), m1 = move(r.right);
+            r.left = std::clamp<LONG>(std::min(m0, m1), 0, LONG(t.w));
+            r.right = std::clamp<LONG>(std::max(m0, m1), 0, LONG(t.w));
+        }
+        rs.push_back(r);
     }
     // a target with a multisampled twin clears both, so neither falls behind the other
     if (t.depth) {
